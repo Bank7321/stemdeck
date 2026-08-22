@@ -652,7 +652,7 @@
           <div class="player-wrap" id="playerWrap">
             <div id="yt"></div>
             <img class="poster" id="poster" hidden alt="" />
-            <div class="kara-on-tag" id="karaTag" hidden>🎤 โหมดคาราโอเกะ</div>
+            <button class="kara-on-tag" id="karaTag" hidden title="กดเพื่อสลับ คาราโอเกะ / เสียงนักร้อง (K)">🎤 โหมดคาราโอเกะ</button>
             <div class="audio-only-note" id="audioOnlyNote" hidden>วิดีโอนี้เจ้าของไม่อนุญาตให้ฝัง — เล่นเฉพาะเสียง</div>
             <div class="lyric-overlay" id="lyricOverlay" hidden>
               <div class="ly cur" id="lyCur"></div>
@@ -879,16 +879,23 @@
       $("#normSwitch", el).classList.toggle("on", engine.normOn);
       $("#normHint", el).textContent = engine.lufs == null ? "" : `เพลงนี้วัดได้ ${engine.lufs.toFixed(1)} LUFS → ปรับให้อยู่ที่ ${KaraEngine.TARGET_LUFS} LUFS เท่ากันทุกเพลง`;
     }
+    function drawKaraTag() {
+      const tag = $("#karaTag"); if (!tag) return;
+      tag.hidden = !engine.buffers;
+      tag.classList.toggle("off", !karaOn);
+      tag.innerHTML = karaOn ? "🎤 คาราโอเกะ <small>ตัดเสียงร้องแล้ว · กดเพื่อฟังต้นฉบับ</small>" : "🎶 เสียงนักร้อง <small>ต้นฉบับ · กดเพื่อร้องเอง</small>";
+    }
     async function setKara(on) {
       if (on && !engine.buffers) return;
       karaOn = on;
-      $("#karaTag").hidden = !on;
+      drawKaraTag();
       if (playerOk) {
         if (on) { player.mute(); applyVideoRate(); if (isPlaying()) engine.play(player.getCurrentTime()); }
         else { engine.pause(); player.unMute(); applyVideoRate(); applyYtVolume(); }
       } else if (audioOnly && !on) engine.pause();
       renderPanel();
     }
+    $("#karaTag").onclick = () => { if (engine.buffers) setKara(!karaOn); };
 
     /* ---- panel ---- */
     function renderPanel() {
@@ -1142,6 +1149,7 @@
       try {
         await engine.load(brief.vocals_url, brief.music_url);
         if (!alive()) { engine.destroy(); return; }
+        drawKaraTag();
         if (audioOnly) { $("#transport").hidden = false; updateDur(); }
         renderPanel();
         if (!karaOn) { await setKara(true); toast("🎤 เปิดโหมดคาราโอเกะแล้ว ร้องได้เลย!", "ok"); }
