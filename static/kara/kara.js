@@ -670,6 +670,7 @@
           <div class="transport" id="transport" hidden>
             <button class="pp" id="ppBtn" aria-label="เล่น/หยุด">▶</button>
             <button class="nx" id="nextBtn" title="เพลงถัดไปในคิว (N)" aria-label="เพลงถัดไป">⏭</button>
+            <button class="voice" id="voiceBtn" hidden title="เปิด/ปิดเสียงนักร้อง (V)">🎤 เสียงนักร้อง: ปิด</button>
             <span class="time" id="tCur">0:00</span>
             <input type="range" class="seek" id="seek" min="0" max="1000" value="0" />
             <span class="time" id="tDur">0:00</span>
@@ -883,13 +884,21 @@
     // key/tempo, loudness and lyrics all stay; only the singer's voice toggles).
     let lastVocal = 1;
     function drawKaraTag() {
-      const tag = $("#karaTag"); if (!tag) return;
-      tag.hidden = !(engine.buffers && karaOn);
       const voiceOn = engine.vocal > 0.01;
-      tag.classList.toggle("off", voiceOn);
-      tag.innerHTML = voiceOn
-        ? `🎶 เสียงนักร้อง: เปิด ${Math.round(engine.vocal * 100)}% <small>กดเพื่อปิด แล้วร้องเอง</small>`
-        : "🎤 เสียงนักร้อง: ปิด <small>กดเพื่อเปิดเสียงนักร้อง</small>";
+      const tag = $("#karaTag");
+      if (tag) {
+        tag.hidden = !(engine.buffers && karaOn);
+        tag.classList.toggle("off", voiceOn);
+        tag.innerHTML = voiceOn
+          ? `🎶 เสียงนักร้อง: เปิด ${Math.round(engine.vocal * 100)}% <small>กดเพื่อปิด แล้วร้องเอง</small>`
+          : "🎤 เสียงนักร้อง: ปิด <small>กดเพื่อเปิดเสียงนักร้อง</small>";
+      }
+      const vb = $("#voiceBtn");
+      if (vb) {
+        vb.hidden = !(engine.buffers && karaOn);
+        vb.classList.toggle("on", voiceOn);
+        vb.textContent = voiceOn ? `🎶 เสียงนักร้อง: เปิด ${Math.round(engine.vocal * 100)}%` : "🎤 เสียงนักร้อง: ปิด";
+      }
     }
     function toggleVocal() {
       if (!engine.buffers) return;
@@ -911,7 +920,8 @@
       } else if (audioOnly && !on) engine.pause();
       renderPanel();
     }
-    $("#karaTag").onclick = toggleVocal;
+    $("#karaTag").addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); toggleVocal(); });
+    $("#voiceBtn").addEventListener("click", (e) => { e.preventDefault(); toggleVocal(); });
 
     /* ---- panel ---- */
     function renderPanel() {

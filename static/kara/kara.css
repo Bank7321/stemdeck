@@ -366,3 +366,7 @@ body.theater .lyric-overlay.cur, body.theater .lyric-overlay .cur { font-size: c
 body.theater .lyric-overlay .next { font-size: clamp(22px, 2.8vw, 42px); }
 body.theater .watch-head, body.theater .transport, body.theater .panel, body.theater .kara-on-tag { display: none !important; }
 .watch > div:first-child, .watch > .side, .topbar { transition: opacity .3s; }
+
+.transport .voice { border: 0; border-radius: 22px; padding: 0 16px; height: 44px; font-weight: 700; font-size: 14px; color: #fff; background: var(--accent); white-space: nowrap; flex: none; }
+.transport .voice.on { background: #1f6feb; }
+.transport .voice:hover { filter: brightness(1.08); }
