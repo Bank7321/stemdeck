@@ -345,3 +345,10 @@ input[type=range].seek::-webkit-slider-thumb { width: 14px; height: 14px; border
 .lib-actions .act:hover { border-color: var(--accent); color: var(--accent); }
 .lib-actions .act.danger:hover { border-color: #c62828; color: #c62828; }
 #libPick { font: inherit; font-size: 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); padding: 3px 6px; }
+
+/* ---------- watch page: left (player) and right (sidebar) scroll independently ---------- */
+@media (min-width: 1101px) {
+  .view.watch-page { height: calc(100vh - var(--topbar-h)); overflow: hidden; padding-bottom: 0; box-sizing: border-box; }
+  .watch { height: 100%; align-items: stretch; }
+  .watch > div:first-child, .watch > .side { height: 100%; overflow-y: auto; overscroll-behavior: contain; padding-right: 8px; padding-bottom: 24px; scrollbar-width: thin; }
+}

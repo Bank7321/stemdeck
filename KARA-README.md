@@ -103,6 +103,8 @@ ARCH=arm64 VERSION=0.1.0 scripts/macos/make-app.sh
 ARCH=arm64 VERSION=0.1.0 scripts/macos/make-dmg.sh
 ```
 
+- **แก้โค้ดแล้วแอปไม่เปลี่ยน?** แอปรันจากสำเนาใน runtime pack ไม่ใช่โปรเจกต์ → `scripts/macos/sync-runtime.sh`
+  (rsync `app/` + `static/` เข้า `~/Library/Application Support/KARA/runtime/backend`) แล้วเปิดแอปใหม่; release จริงต้อง build pack ใหม่ + bump VERSION
 - Rebrand แล้ว: `tauri.conf.json` (productName KARA, identifier `app.kara.desktop`), ไอคอน `desktop/src-tauri/icons/` (ต้นฉบับ
   สร้างด้วย Pillow → `npx tauri icon`), `main.rs` ชื่อ/โฟลเดอร์ข้อมูล, สคริปต์ `scripts/macos/*`, ข้อความหน้า setup
 - **deno**: `app/core/config.py: deno_executable()` หา `STEMDECK_DENO` → `runtime/deno/deno` → PATH แล้วส่ง
