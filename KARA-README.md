@@ -1,4 +1,4 @@
-# KARA — ร้องคาราโอเกะจาก YouTube
+# KARA Play — ร้องคาราโอเกะจาก YouTube
 
 แอปค้นหาเพลงจาก YouTube กดปุ่มเดียว เครื่องของผู้ใช้แยกเสียงนักร้องออก เหลือแค่ดนตรี
 สร้างบน [StemDeck](https://github.com/stemdeckapp/stemdeck) (Apache 2.0) — ใช้ backend/pipeline ของเขา เขียน UI ใหม่ทั้งหมด
@@ -99,7 +99,7 @@ scripts/macos/make-runtime-pack.sh
 # 2) ทดสอบแบบ dev (แอปอ่าน manifest จาก desktop/ui/runtime-manifest.json)
 cp .build/runtime-manifest-arm64.json desktop/ui/runtime-manifest.json
 (cd .build && python3 -m http.server 8799 --bind 127.0.0.1 &)   # เสิร์ฟ pack ให้แอปโหลด
-(cd desktop && CI=true npx tauri dev)
+(cd desktop && CI=true KARA_LICENSE_URL=http://127.0.0.1:8790 npx tauri dev)   # dev: ชี้ไลเซนส์ไป local (default = https://kara-play.com)
 
 # 3) build .app + .dmg จริง (RELEASE_BASE_URL ต้องเป็น URL ที่ลูกค้าโหลดได้ เช่น S3/CDN)
 ARCH=arm64 VERSION=0.1.0 scripts/macos/make-app.sh

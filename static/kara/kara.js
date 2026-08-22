@@ -1,4 +1,4 @@
-/* KARA — YouTube-like karaoke UI on top of the StemDeck backend.
+/* KARA Play — YouTube-like karaoke UI on top of the StemDeck backend.
  * Vanilla JS, no build step. Hash router: #/ · #/search?q= · #/watch/<id> · #/library · #/queue
  *
  * Audio engine has two paths:

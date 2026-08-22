@@ -225,7 +225,7 @@ def _is_mobile_ua(user_agent: str) -> bool:
 
 
 app = FastAPI(
-    title="KARA",
+    title="KARA Play",
     description="Paste a YouTube URL or upload an audio file, get audio stems split into a DAW-style player.",
     version=app_version(),
     lifespan=lifespan,

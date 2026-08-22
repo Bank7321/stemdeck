@@ -258,9 +258,9 @@ async function runSetup() {
         }
       }
       await runStep("backend", async () => {
-        setStatus("พร้อมแล้ว กำลังเปิด KARA...");
+        setStatus("พร้อมแล้ว กำลังเปิด KARA Play...");
         const backend = await startBackend();
-        setStatus("กำลังเปิด KARA...");
+        setStatus("กำลังเปิด KARA Play...");
         window.location.replace(backend.url);
       });
       return;
@@ -277,7 +277,7 @@ async function runSetup() {
         setStep("runtime", "error");
         throw Object.assign(
           new Error(`Python runtime setup failed under: ${runtime.dataDir}`),
-          { hint: "Check that your disk has at least 2 GB free and click Retry. If it keeps failing, try reinstalling KARA." }
+          { hint: "Check that your disk has at least 2 GB free and click Retry. If it keeps failing, try reinstalling KARA Play." }
         );
       }
     }
@@ -418,9 +418,9 @@ async function runSetup() {
     });
 
     await runStep("backend", async () => {
-      setStatus(gpuSummary ? `${gpuSummary} - starting backend...` : "กำลังเปิด KARA...");
+      setStatus(gpuSummary ? `${gpuSummary} - starting backend...` : "กำลังเปิด KARA Play...");
       const backend = await startBackend();
-      setStatus("กำลังเปิด KARA...");
+      setStatus("กำลังเปิด KARA Play...");
       window.location.replace(backend.url);
     });
   } catch (error) {

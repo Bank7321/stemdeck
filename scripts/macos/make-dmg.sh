@@ -35,9 +35,9 @@ for cmd in ditto hdiutil qlmanage shasum; do
 done
 
 if [[ "$ARCH" == "arm64" ]]; then
-  APP_DIR="${REPO_ROOT}/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/KARA.app"
+  APP_DIR="${REPO_ROOT}/desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/KARA Play.app"
 else
-  APP_DIR="${REPO_ROOT}/desktop/src-tauri/target/x86_64-apple-darwin/release/bundle/macos/KARA.app"
+  APP_DIR="${REPO_ROOT}/desktop/src-tauri/target/x86_64-apple-darwin/release/bundle/macos/KARA Play.app"
 fi
 
 if [[ ! -d "$APP_DIR" ]]; then
@@ -56,7 +56,7 @@ rm -rf "$DMG_STAGING"
 mkdir -p "$DMG_STAGING" "$DIST_DIR"
 mkdir -p "$DMG_STAGING/$BACKGROUND_DIR_NAME"
 
-ditto "$APP_DIR" "$DMG_STAGING/KARA.app"
+ditto "$APP_DIR" "$DMG_STAGING/KARA Play.app"
 ln -s /Applications "$DMG_STAGING/Applications"
 
 if [[ -f "$BACKGROUND_SRC" ]]; then
@@ -109,7 +109,7 @@ tell application "Finder"
   set icon size of viewOptions to 104
   set text size of viewOptions to 13
   set background picture of viewOptions to POSIX file "$MOUNT_DIR/$BACKGROUND_DIR_NAME/$BACKGROUND_PNG_NAME"
-  set position of item "KARA.app" of dmgFolder to {205, 205}
+  set position of item "KARA Play.app" of dmgFolder to {205, 205}
   set position of item "Applications" of dmgFolder to {455, 205}
   close container window of dmgFolder
   open dmgFolder

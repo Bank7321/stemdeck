@@ -327,7 +327,7 @@ fn main() {
             mark_store_migration_done,
         ])
         .build(tauri::generate_context!())
-        .expect("failed to build KARA desktop app")
+        .expect("failed to build KARA Play desktop app")
         .run(|app_handle, event| match event {
             tauri::RunEvent::WindowEvent {
                 event: tauri::WindowEvent::CloseRequested { .. },
@@ -478,7 +478,7 @@ async fn pick_stems_folder(app: tauri::AppHandle) -> Result<Option<String>, Stri
     let (tx, rx) = std::sync::mpsc::channel();
     app.dialog()
         .file()
-        .set_title("Choose where KARA stores extracted stems")
+        .set_title("Choose where KARA Play stores extracted stems")
         .pick_folder(move |path| {
             let _ = tx.send(path);
         });
@@ -1610,7 +1610,7 @@ fn classify_cuda_install_error(stderr: &str) -> String {
     }
     if lower.contains("access is denied") || lower.contains("permissionerror") {
         return "CUDA install failed: permission denied — antivirus software may be blocking \
-                the install. Try adding KARA to your AV exclusions and click Retry."
+                the install. Try adding KARA Play to your AV exclusions and click Retry."
             .to_string();
     }
     if lower.contains("could not connect") || lower.contains("connection timed out") {

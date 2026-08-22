@@ -32,7 +32,7 @@ logger = logging.getLogger("stemdeck.kara.license")
 
 # Public half of the server keypair (KARA-web/config.php 'sign_public_key').
 PUBLIC_KEY_B64 = os.environ.get("KARA_LICENSE_PUBKEY", "s2AL+Dh0brbUnZRPB11oedAQtYaW4icF5KGD8fVUOT4=")
-LICENSE_SERVER = os.environ.get("KARA_LICENSE_URL", "http://127.0.0.1:8790").rstrip("/")
+LICENSE_SERVER = os.environ.get("KARA_LICENSE_URL", "https://kara-play.com").rstrip("/")
 GRACE_SECONDS = 7 * 24 * 3600  # keep working this long past token expiry when offline
 HEARTBEAT_EVERY = 12 * 3600
 TRIAL_SONGS = 3
@@ -150,7 +150,7 @@ def _post(path: str, body: dict, timeout: float = 10) -> tuple[int, dict]:
     req = urllib.request.Request(
         f"{LICENSE_SERVER}/api/{path}",
         data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", "User-Agent": "KARA"},
+        headers={"Content-Type": "application/json", "User-Agent": "KARA Play"},
         method="POST",
     )
     try:
