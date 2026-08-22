@@ -652,7 +652,7 @@
           <div class="player-wrap" id="playerWrap">
             <div id="yt"></div>
             <img class="poster" id="poster" hidden alt="" />
-            <button class="kara-on-tag" id="karaTag" hidden title="กดเพื่อสลับ คาราโอเกะ / เสียงนักร้อง (K)">🎤 โหมดคาราโอเกะ</button>
+            <button class="kara-on-tag" id="karaTag" hidden title="กดเพื่อ เปิด/ปิด เสียงนักร้อง (V)">🎤 โหมดคาราโอเกะ</button>
             <div class="audio-only-note" id="audioOnlyNote" hidden>วิดีโอนี้เจ้าของไม่อนุญาตให้ฝัง — เล่นเฉพาะเสียง</div>
             <div class="lyric-overlay" id="lyricOverlay" hidden>
               <div class="ly cur" id="lyCur"></div>
@@ -879,11 +879,27 @@
       $("#normSwitch", el).classList.toggle("on", engine.normOn);
       $("#normHint", el).textContent = engine.lufs == null ? "" : `เพลงนี้วัดได้ ${engine.lufs.toFixed(1)} LUFS → ปรับให้อยู่ที่ ${KaraEngine.TARGET_LUFS} LUFS เท่ากันทุกเพลง`;
     }
+    // Badge on the video = vocal on/off switch inside karaoke mode (the instrumental,
+    // key/tempo, loudness and lyrics all stay; only the singer's voice toggles).
+    let lastVocal = 1;
     function drawKaraTag() {
       const tag = $("#karaTag"); if (!tag) return;
-      tag.hidden = !engine.buffers;
-      tag.classList.toggle("off", !karaOn);
-      tag.innerHTML = karaOn ? "🎤 คาราโอเกะ <small>ตัดเสียงร้องแล้ว · กดเพื่อฟังต้นฉบับ</small>" : "🎶 เสียงนักร้อง <small>ต้นฉบับ · กดเพื่อร้องเอง</small>";
+      tag.hidden = !(engine.buffers && karaOn);
+      const voiceOn = engine.vocal > 0.01;
+      tag.classList.toggle("off", voiceOn);
+      tag.innerHTML = voiceOn
+        ? `🎶 เสียงนักร้อง: เปิด ${Math.round(engine.vocal * 100)}% <small>กดเพื่อปิด แล้วร้องเอง</small>`
+        : "🎤 เสียงนักร้อง: ปิด <small>กดเพื่อเปิดเสียงนักร้อง</small>";
+    }
+    function toggleVocal() {
+      if (!engine.buffers) return;
+      if (engine.vocal > 0.01) { lastVocal = engine.vocal; setVocalLevel(0); }
+      else setVocalLevel(lastVocal || 1);
+    }
+    function setVocalLevel(v) {
+      engine.setVocal(v); prefs.vocal = v;
+      const vr = $("#vocalRange"); if (vr) { vr.value = Math.round(v * 100); $("#vocalPct").textContent = `${Math.round(v * 100)}%`; markPreset(); }
+      drawKaraTag();
     }
     async function setKara(on) {
       if (on && !engine.buffers) return;
@@ -895,7 +911,7 @@
       } else if (audioOnly && !on) engine.pause();
       renderPanel();
     }
-    $("#karaTag").onclick = () => { if (engine.buffers) setKara(!karaOn); };
+    $("#karaTag").onclick = toggleVocal;
 
     /* ---- panel ---- */
     function renderPanel() {
@@ -964,13 +980,13 @@
             <button class="switch sm ${engine.normOn ? "on" : ""}" id="normSwitch" aria-label="เปิด/ปิดปรับความดัง"></button>
           </div>
           ${b.bpm || b.key ? `<p class="hint" style="margin:12px 0 0">${b.bpm ? `จังหวะ ${b.bpm} BPM` : ""}${b.key ? ` · คีย์ ${esc(b.key)} ${esc(b.scale || "")}` : ""}</p>` : ""}
-          <p class="hint tiny" style="margin:10px 0 0"><span class="kbd">Space</span> เล่น/หยุด · <span class="kbd">K</span> คาราโอเกะ · <span class="kbd">←</span><span class="kbd">→</span> ±5 วิ · <span class="kbd">[</span><span class="kbd">]</span> คีย์ · <span class="kbd">-</span><span class="kbd">=</span> ความเร็ว · <span class="kbd">N</span> เพลงถัดไป · <span class="kbd">M</span> ไมค์</p>`;
+          <p class="hint tiny" style="margin:10px 0 0"><span class="kbd">Space</span> เล่น/หยุด · <span class="kbd">K</span> คาราโอเกะ · <span class="kbd">V</span> เสียงนักร้อง · <span class="kbd">←</span><span class="kbd">→</span> ±5 วิ · <span class="kbd">[</span><span class="kbd">]</span> คีย์ · <span class="kbd">-</span><span class="kbd">=</span> ความเร็ว · <span class="kbd">N</span> เพลงถัดไป · <span class="kbd">M</span> ไมค์</p>`;
         $("#karaSwitch").onclick = () => setKara(!karaOn);
         $("#normSwitch").onclick = () => { engine.setNorm(!engine.normOn); prefs.norm = engine.normOn; localStorage.setItem("kara.norm", engine.normOn ? "1" : "0"); applyYtVolume(); renderNormRow(); };
         renderNormRow(); ensureLoudness();
         const vr = $("#vocalRange");
         if (vr) {
-          const setV = (v) => { engine.setVocal(v); prefs.vocal = v; vr.value = Math.round(v * 100); $("#vocalPct").textContent = `${Math.round(v * 100)}%`; markPreset(); };
+          const setV = (v) => setVocalLevel(v);
           vr.oninput = () => setV(vr.value / 100);
           panel.querySelectorAll(".presets button").forEach((btn) => btn.onclick = () => setV(+btn.dataset.v));
           const mr = $("#musicRange");
@@ -1170,6 +1186,7 @@
       if (e.code === "Space") { e.preventDefault(); togglePlay(); }
       else if (e.key === "k" || e.key === "K") { if (engine.buffers) setKara(!karaOn); }
       else if (e.key === "n" || e.key === "N") playNext(false);
+      else if (e.key === "v" || e.key === "V") toggleVocal();
       else if (e.key === "m" || e.key === "M") { const s = $("#micSwitch"); if (s) s.click(); }
       else if (e.key === "[" || e.key === "]") { const b = $(e.key === "[" ? "#pitchDown" : "#pitchUp"); if (b) b.click(); }
       else if (e.key === "-" || e.key === "=" || e.key === "+") { const b = $(e.key === "-" ? "#tempoDown" : "#tempoUp"); if (b) b.click(); }
