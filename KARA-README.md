@@ -117,6 +117,19 @@ ARCH=arm64 VERSION=0.1.0 scripts/macos/make-dmg.sh
   dev บน .venv จึงต้องมี pack เสมอ (หรือแก้ manifest ให้ไม่มี version)
 - ยังไม่ทำ: Windows portable (`scripts/windows/make-portable.ps1`), code signing/notarize, auto-update
 
+## ไลเซนส์ (เซิร์ฟเวอร์อยู่ที่ `~/Projects/KARA-web`, PHP 8 + MySQL)
+
+- โมเดล: **1 คีย์ = 1 ที่นั่งที่ใช้งานอยู่** — activate ที่เครื่องใหม่ = ย้ายที่นั่ง เครื่องเก่าโดนปฏิเสธตอน heartbeat ถัดไป
+  (token อายุ 48 ชม. ต่ออายุทุก 12 ชม., ออฟไลน์ผ่อนผัน 7 วัน, ย้ายได้ 3 ครั้ง/30 วัน) แพลน m3/m6/m12/life นับวันจาก activate ครั้งแรก
+- token = JSON เซ็น **Ed25519** (PHP sodium) → แอปตรวจ offline ด้วย public key ใน `app/core/license.py`
+  (`app/core/ed25519.py` = verify แบบ pure Python ไม่พึ่ง lib) `KARA_LICENSE_URL` ชี้เซิร์ฟเวอร์ (default 127.0.0.1:8790)
+- จุดบังคับใช้: `POST /api/kara/prepare` → 402 `{code: license_required}` เมื่อไม่มีไลเซนส์และ trial (3 เพลง/เครื่อง นับทั้ง
+  local และ server) หมด; ดู/ค้น YouTube ได้เสมอ
+- UI: เมนู 🔑 (แสดง "ทดลองใช้ เหลือ N" / แพลน / วันหมดอายุ), หน้า `#/license` ใส่คีย์ / ย้ายกลับมาเครื่องนี้ / ปลดคีย์;
+  toast พาไปหน้าไลเซนส์เมื่อโดน 402
+- แอดมินออกคีย์: `KARA-web/admin/index.php` (รหัสใน config.php) — เทสต์ local: `php -S 127.0.0.1:8790 -t ~/Projects/KARA-web`
+- ยังไม่ทำ: sales page + สั่งซื้อ/สลิป/อีเมล, หน้าบัญชีลูกค้า, ช่องทางอัปเดตผ่านเซิร์ฟเวอร์
+
 ## กับดักที่เจอแล้ว
 
 - pipeline ทำทีละ job: job ที่ค้าง (เช่น Live stream) = ทุกเพลงหลังจากนั้นรอคิวตลอด → ต้องกันที่ทางเข้า (ทำแล้ว 3 ชั้น: UI / `/prepare` ด้วย duration / `download.py`)

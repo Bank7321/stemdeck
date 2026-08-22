@@ -299,4 +299,13 @@ def can_process() -> tuple[bool, dict]:
     s = heartbeat()  # cheap unless due
     if s["licensed"]:
         return True, s
+    # Unlicensed: the server's trial count is authoritative (a reinstall wipes the
+    # local file but not the machine's record). Best effort when offline.
+    server = _sync_trial(use=False)
+    if server is not None and server > trial_used():
+        with _lock:
+            st = _load()
+            st["trial_used"] = server
+            _save(st)
+        s = status_dict()
     return s["trial"]["left"] > 0, s
