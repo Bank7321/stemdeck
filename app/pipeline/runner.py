@@ -154,7 +154,14 @@ def _run_common(job: Job, source: Path, job_dir: Path) -> None:
     upload pipelines after their respective source acquisition steps."""
     _check_cancel(job)
     mark = time.monotonic()
-    analyze(job, source)
+    karaoke = bool(getattr(job, "karaoke", False))
+    if karaoke:
+        # KARA: BPM/key analysis (HPSS + beat track + chroma on the full song)
+        # costs ~50 s on Apple Silicon -- longer than the separation itself --
+        # and the karaoke UI doesn't need it. Skip.
+        _set(job, status="analyzing", progress=0.0, stage="Preparing...")
+    else:
+        analyze(job, source)
     mark = _lap(job, "analyze", mark)
     _check_cancel(job)
     stems_root = separate(job, source, job_dir)
@@ -177,6 +184,23 @@ def _run_common(job: Job, source: Path, job_dir: Path) -> None:
                 "url": f"/api/jobs/{job.id}/stems/original.wav",
             },
         )
+    if karaoke:
+        # KARA only needs vocals.wav + original.wav (the instrumental). Drop the
+        # other five stems (~40 MB each) now that original.wav has been mixed.
+        for name in list(found):
+            if name != "vocals":
+                (stems_dir / f"{name}.wav").unlink(missing_ok=True)
+        found = ["vocals"]
+        job.stems = [s for s in job.stems if s["name"] in ("original", "vocals")]
+        from app.pipeline.loudness import measure_mix_lufs
+
+        job.lufs = measure_mix_lufs(stems_dir)
+        # Lyrics: look them up now, off the critical path, so the song opens with them ready.
+        import threading
+
+        from app.api.lyrics import prefetch_for_job
+
+        threading.Thread(target=prefetch_for_job, args=(job.id, job.title or ""), daemon=True).start()
     _check_cancel(job)
     mix_path = make_selected_mix(job, stems_dir, found)
     if mix_path is not None:
@@ -199,6 +223,9 @@ def _run_common(job: Job, source: Path, job_dir: Path) -> None:
     # by this point the job is fully usable, and a missing grid only costs the
     # metronome. compute_beat_grid never raises, but the guard stays so a
     # future change there can't take the whole pipeline down with it.
+    if getattr(job, "karaoke", False):
+        _lap(job, "beatgrid", mark)
+        return
     try:
         compute_beat_grid(stems_dir)
     except Exception:

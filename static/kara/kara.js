@@ -1,0 +1,1218 @@
+/* KARA — YouTube-like karaoke UI on top of the StemDeck backend.
+ * Vanilla JS, no build step. Hash router: #/ · #/search?q= · #/watch/<id> · #/library · #/queue
+ *
+ * Audio engine has two paths:
+ *   plain  — pitch 0 / tempo 1: two AudioBufferSourceNodes (vocals, music) with gains. Lossless.
+ *   shift  — any pitch/tempo change: vocals+music pre-mixed at the current levels into ONE buffer,
+ *            run through SoundTouch (vendor/soundtouch.js, LGPL, dynamically imported). One
+ *            shifter, not two, so the tracks can never drift apart inside the stretcher.
+ * Mic: getUserMedia → gain → dry + delay-feedback echo + synthetic reverb → master.
+ * Queue: localStorage; songs are pre-processed when added; auto-advance on end.
+ */
+(() => {
+  "use strict";
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const view = $("#view");
+  const tplCard = $("#tplCard");
+
+  /* ------------------------------------------------------------------ api */
+  const api = {
+    async get(path) {
+      const r = await fetch(path);
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
+      return r.json();
+    },
+    async post(path, body) {
+      const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
+      return r.json();
+    },
+  };
+
+  /* ---------------------------------------------------------------- utils */
+  const fmtDur = (s) => {
+    if (s == null || isNaN(s)) return "";
+    s = Math.round(s);
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    return (h ? `${h}:${String(m).padStart(2, "0")}` : m) + ":" + String(sec).padStart(2, "0");
+  };
+  const fmtViews = (v) => {
+    if (v == null) return "";
+    if (v >= 1e6) return `${(v / 1e6).toFixed(1)}M ครั้ง`;
+    if (v >= 1e3) return `${(v / 1e3).toFixed(0)}K ครั้ง`;
+    return `${v} ครั้ง`;
+  };
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+
+  const STAGE_TH = [
+    [/^queued/i, "รอคิว"],
+    [/^download(ing)? complete/i, "โหลดเพลงเสร็จแล้ว"],
+    [/^downloading\s*(\d+)%/i, (m) => `กำลังโหลดเพลง ${m[1]}%`],
+    [/^processing|^preparing/i, "กำลังเตรียมเพลง"],
+    [/^analy/i, "กำลังวิเคราะห์เพลง"],
+    [/^separating\s*(\d+)%/i, (m) => `กำลังแยกเสียงร้อง ${m[1]}%`],
+    [/^separating/i, "กำลังแยกเสียงร้อง"],
+    [/^mixing/i, "กำลังผสมเสียงดนตรี"],
+    [/^gpu failed/i, "การ์ดจอมีปัญหา กำลังใช้ CPU แทน (ช้าลง)"],
+    [/^done/i, "พร้อมร้องแล้ว"],
+    [/^cancel/i, "ยกเลิกแล้ว"],
+    [/^error/i, "เกิดข้อผิดพลาด"],
+  ];
+  const stageTh = (s) => {
+    for (const [re, out] of STAGE_TH) {
+      const m = re.exec(s || "");
+      if (m) return typeof out === "function" ? out(m) : out;
+    }
+    return s || "";
+  };
+  const ACTIVE = new Set(["queued", "downloading", "analyzing", "separating", "processing"]);
+
+  function toast(msg, kind = "", onClick) {
+    const el = document.createElement("div");
+    el.className = `toast ${kind}`;
+    el.innerHTML = msg;
+    el.onclick = () => { el.remove(); onClick && onClick(); };
+    $("#toasts").appendChild(el);
+    setTimeout(() => el.remove(), 7000);
+  }
+
+  /* ------------------------------------------------------ job watcher */
+  const jobs = {
+    byVideo: new Map(),
+    streams: new Map(),
+    listeners: new Set(),
+    set(brief) {
+      if (!brief || !brief.video_id) return;
+      this.byVideo.set(brief.video_id, brief);
+      if (ACTIVE.has(brief.status)) this.watch(brief);
+      this.listeners.forEach((fn) => fn(brief));
+      updateLibBadge();
+      decorateCards();
+    },
+    get(vid) { return this.byVideo.get(vid); },
+    watch(brief) {
+      if (this.streams.has(brief.job_id)) return;
+      const es = new EventSource(`/api/jobs/${brief.job_id}/events`);
+      this.streams.set(brief.job_id, es);
+      es.onmessage = (ev) => {
+        const st = JSON.parse(ev.data);
+        brief = {
+          ...brief, status: st.status, progress: st.progress, stage: st.stage,
+          title: st.title || brief.title, thumbnail: st.thumbnail || brief.thumbnail,
+          duration: st.duration || brief.duration, bpm: st.bpm, key: st.key, scale: st.scale,
+          error: st.error, error_detail: st.error_detail,
+          vocals_url: st.status === "done" ? `/api/jobs/${brief.job_id}/stems/vocals.wav` : null,
+          music_url: st.status === "done" ? `/api/jobs/${brief.job_id}/stems/original.wav` : null,
+        };
+        this.byVideo.set(brief.video_id, brief);
+        this.listeners.forEach((fn) => fn(brief));
+        if (!ACTIVE.has(st.status)) {
+          es.close(); this.streams.delete(brief.job_id);
+          updateLibBadge(); decorateCards();
+          document.dispatchEvent(new CustomEvent("kara:queue"));
+          if (st.status === "done") {
+            if (!location.hash.includes(brief.video_id)) {
+              toast(`🎤 <b>${esc(brief.title || "เพลง")}</b><br>พร้อมร้องแล้ว — กดเพื่อเปิด`, "ok", () => (location.hash = `#/watch/${brief.video_id}`));
+            }
+          } else if (st.status === "error") {
+            toast(`เตรียมเพลงไม่สำเร็จ: ${esc(brief.title || "")}<br><small>${esc(st.error_detail || st.error || "")}</small>`, "err");
+          }
+        }
+      };
+      es.onerror = () => { es.close(); this.streams.delete(brief.job_id); };
+    },
+    on(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); },
+    async loadLibrary() {
+      const { items } = await api.get("/api/kara/library");
+      items.forEach((b) => this.set(b));
+      return items;
+    },
+    async prepare(card) {
+      const { job } = await api.post("/api/kara/prepare", { video_id: card.video_id, title: card.title, thumbnail: card.thumbnail, duration: card.duration || null });
+      this.set(job);
+      return job;
+    },
+  };
+
+  function updateLibBadge() {
+    const n = [...jobs.byVideo.values()].filter((b) => b.status === "done").length;
+    const active = [...jobs.byVideo.values()].filter((b) => ACTIVE.has(b.status)).length;
+    const el = $("#libBadge");
+    el.hidden = !(n || active);
+    el.textContent = active ? `${n} · ⏳${active}` : n;
+  }
+
+  /* ------------------------------------------------------------- queue */
+  const queue = {
+    items: [],
+    autoNext: true,
+    load() {
+      try { this.items = JSON.parse(localStorage.getItem("kara.queue") || "[]"); } catch (_) { this.items = []; }
+      this.autoNext = localStorage.getItem("kara.autoNext") !== "0";
+    },
+    save() {
+      localStorage.setItem("kara.queue", JSON.stringify(this.items));
+      localStorage.setItem("kara.autoNext", this.autoNext ? "1" : "0");
+      updateQueueBadge(); decorateCards();
+      document.dispatchEvent(new CustomEvent("kara:queue"));
+    },
+    has(vid) { return this.items.some((c) => c.video_id === vid); },
+    add(card) {
+      if (this.has(card.video_id)) return false;
+      if (card.duration && card.duration > maxDuration) { toast(`⏱ คลิปนี้ยาว ${fmtDur(card.duration)} เกินกำหนด ${Math.round(maxDuration / 60)} นาที เพิ่มเข้าคิวไม่ได้`, "err"); return false; }
+      this.items.push({ video_id: card.video_id, title: card.title, thumbnail: card.thumbnail, duration: card.duration, channel: card.channel || "" });
+      this.save();
+      // Pre-process so it's ready by the time it comes up.
+      const b = jobs.get(card.video_id);
+      if (!b || b.status === "error") jobs.prepare(card).catch((e) => toast(`เตรียมเพลงในคิวไม่ได้: ${esc(e.message)}`, "err"));
+      return true;
+    },
+    remove(vid) { this.items = this.items.filter((c) => c.video_id !== vid); this.save(); },
+    move(vid, dir) {
+      const i = this.items.findIndex((c) => c.video_id === vid); const j = i + dir;
+      if (i < 0 || j < 0 || j >= this.items.length) return;
+      [this.items[i], this.items[j]] = [this.items[j], this.items[i]]; this.save();
+    },
+    clear() { this.items = []; this.save(); },
+    /** Pop the next song (skipping `exceptVid`), or null. */
+    shift(exceptVid) {
+      const i = this.items.findIndex((c) => c.video_id !== exceptVid);
+      if (i < 0) return null;
+      const [c] = this.items.splice(i, 1);
+      // The song now playing is no longer "waiting" either.
+      this.items = this.items.filter((x) => x.video_id !== exceptVid);
+      this.save(); return c;
+    },
+  };
+  /* ---------------------------------------------------------- playlists */
+  const playlists = {
+    items: [], // [{id, name, songs: [video_id]}]
+    load() { try { this.items = JSON.parse(localStorage.getItem("kara.playlists") || "[]"); } catch (_) { this.items = []; } },
+    save() { localStorage.setItem("kara.playlists", JSON.stringify(this.items)); document.dispatchEvent(new CustomEvent("kara:playlists")); },
+    create(name) { const p = { id: Date.now().toString(36), name: name.trim(), songs: [] }; this.items.push(p); this.save(); return p; },
+    rename(id, name) { const p = this.get(id); if (p) { p.name = name.trim(); this.save(); } },
+    remove(id) { this.items = this.items.filter((p) => p.id !== id); this.save(); },
+    get(id) { return this.items.find((p) => p.id === id); },
+    addSong(id, vid) { const p = this.get(id); if (p && !p.songs.includes(vid)) { p.songs.push(vid); this.save(); return true; } return false; },
+    removeSong(id, vid) { const p = this.get(id); if (p) { p.songs = p.songs.filter((v) => v !== vid); this.save(); } },
+    forgetSong(vid) { let changed = false; this.items.forEach((p) => { if (p.songs.includes(vid)) { p.songs = p.songs.filter((v) => v !== vid); changed = true; } }); if (changed) this.save(); },
+  };
+  async function deleteFromLibrary(b) {
+    if (!confirm(`ลบ “${b.title || "เพลงนี้"}” ออกจากคลัง?\nไฟล์เสียงที่แยกไว้จะถูกลบ ถ้าอยากร้องอีกต้องเตรียมใหม่`)) return false;
+    try { await fetch(`/api/jobs/${b.job_id}`, { method: "DELETE" }); } catch (_) {}
+    jobs.byVideo.delete(b.video_id); playlists.forgetSong(b.video_id); queue.remove(b.video_id);
+    updateLibBadge(); decorateCards(); document.dispatchEvent(new CustomEvent("kara:library"));
+    toast("🗑 ลบออกจากคลังแล้ว");
+    return true;
+  }
+  const libraryDone = () => [...jobs.byVideo.values()].filter((b) => b.status === "done").sort((a, b) => b.created_at - a.created_at);
+
+  /** One library song as a compact row: thumb · title · actions. */
+  function libRow(b, opts = {}) {
+    const el = document.createElement("div"); el.className = "librow"; el.dataset.vid = b.video_id;
+    const inQ = queue.has(b.video_id);
+    el.innerHTML = `
+      <img src="${esc(b.thumbnail || `https://i.ytimg.com/vi/${b.video_id}/default.jpg`)}" alt="" />
+      <div class="lt"><div class="title">${esc(b.title || "")}</div><div class="sub">${fmtDur(b.duration)}${opts.sub ? " · " + opts.sub : ""}</div></div>
+      <div class="acts">
+        <button class="act" data-act="play" title="เล่นเลย">▶</button>
+        <button class="act ${inQ ? "done" : ""}" data-act="queue" title="${inQ ? "อยู่ในคิวแล้ว (กดเพื่อเอาออก)" : "เพิ่มเข้าคิว"}">${inQ ? "✓" : "➕"}</button>
+        ${opts.playlistId ? `<button class="act" data-act="unlist" title="เอาออกจากเพลย์ลิสต์">－</button>` : `<button class="act" data-act="addlist" title="เพิ่มลงเพลย์ลิสต์">📂</button>`}
+        ${opts.allowDelete ? `<button class="act danger" data-act="del" title="ลบออกจากคลัง">🗑</button>` : ""}
+      </div>`;
+    el.querySelector("img").onclick = () => { autoplayNext = true; location.hash = `#/watch/${b.video_id}`; };
+    el.querySelector(".title").onclick = () => { autoplayNext = true; location.hash = `#/watch/${b.video_id}`; };
+    el.querySelectorAll("button").forEach((btn) => btn.onclick = async (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const act = btn.dataset.act;
+      if (act === "play") { autoplayNext = true; location.hash = `#/watch/${b.video_id}`; }
+      else if (act === "queue") { if (queue.has(b.video_id)) { queue.remove(b.video_id); toast("เอาออกจากคิวแล้ว"); } else if (queue.add(briefToCard(b))) toast(`➕ เพิ่ม <b>${esc(b.title)}</b> เข้าคิวแล้ว`, "ok"); }
+      else if (act === "unlist") { playlists.removeSong(opts.playlistId, b.video_id); toast("เอาออกจากเพลย์ลิสต์แล้ว"); }
+      else if (act === "addlist") pickPlaylistFor(b, btn);
+      else if (act === "del") await deleteFromLibrary(b);
+    });
+    return el;
+  }
+  function pickPlaylistFor(b, anchor) {
+    document.querySelectorAll(".plmenu").forEach((m) => m.remove());
+    const m = document.createElement("div"); m.className = "plmenu";
+    m.innerHTML = (playlists.items.map((p) => `<button data-id="${p.id}">${p.songs.includes(b.video_id) ? "✓ " : ""}${esc(p.name)}</button>`).join("")) + `<button data-id="__new">＋ สร้างเพลย์ลิสต์ใหม่…</button>`;
+    anchor.parentElement.appendChild(m);
+    m.querySelectorAll("button").forEach((x) => x.onclick = (e) => {
+      e.stopPropagation();
+      let id = x.dataset.id;
+      if (id === "__new") { const name = prompt("ชื่อเพลย์ลิสต์ใหม่"); if (!name || !name.trim()) { m.remove(); return; } id = playlists.create(name).id; }
+      if (playlists.addSong(id, b.video_id)) toast(`📂 เพิ่มลง “${esc(playlists.get(id).name)}” แล้ว`, "ok"); else toast("อยู่ในเพลย์ลิสต์นี้แล้ว");
+      m.remove();
+    });
+    setTimeout(() => document.addEventListener("click", () => m.remove(), { once: true }), 0);
+  }
+
+  function updateQueueBadge() {
+    const el = $("#queueBadge"); el.hidden = !queue.items.length; el.textContent = queue.items.length;
+  }
+
+  /* ------------------------------------------------------------- cards */
+  function makeCard(c, small = false) {
+    const el = tplCard.content.firstElementChild.cloneNode(true);
+    if (small) el.classList.add("small");
+    el.href = `#/watch/${c.video_id}`;
+    el.dataset.vid = c.video_id;
+    $("img", el).src = c.thumbnail || `https://i.ytimg.com/vi/${c.video_id}/hqdefault.jpg`;
+    $(".dur", el).textContent = fmtDur(c.duration);
+    if (c.duration && c.duration > maxDuration) { const d = $(".dur", el); d.textContent = "⏱ ยาวเกิน " + fmtDur(c.duration); d.style.background = "rgba(180,0,0,.85)"; }
+    $(".title", el).textContent = c.title;
+    $(".sub", el).textContent = [c.channel, fmtViews(c.views)].filter(Boolean).join(" · ");
+    if (c.job) jobs.byVideo.has(c.video_id) || jobs.set(c.job);
+    if (small) {
+      const act = document.createElement("div"); act.className = "actions";
+      const tooLong = !c.duration || c.duration > maxDuration;
+      act.innerHTML = tooLong
+        ? `<button type="button" class="act" disabled title="คลิปยาวเกินกำหนดหรือเป็น Live — เลือกคลิปเพลงเดี่ยว">⏱ ${c.duration ? "ยาวเกิน" : "Live / ไม่ทราบความยาว"}</button>`
+        : `<button type="button" class="act prep">🎤 เตรียมไว้</button><button type="button" class="act q">➕ เข้าคิว</button>`;
+      $(".meta", el).appendChild(act);
+      if (tooLong) { $(".qadd", el).hidden = true; decorateCard(el); return el; }
+      $(".act.prep", act).onclick = async (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const b = jobs.get(c.video_id);
+        if (b && b.status === "done") { toast("เพลงนี้พร้อมร้องอยู่แล้ว"); return; }
+        if (b && ACTIVE.has(b.status)) { toast("กำลังเตรียมอยู่แล้ว"); return; }
+        try { await jobs.prepare(c); toast(`🎤 กำลังเตรียม <b>${esc(c.title)}</b> เสร็จแล้วจะแจ้งเตือน`, "ok"); } catch (err) { toast(`เริ่มไม่ได้: ${esc(err.message)}`, "err"); }
+      };
+      $(".act.q", act).onclick = (e) => { e.preventDefault(); e.stopPropagation(); $(".qadd", el).click(); };
+    }
+    $(".qadd", el).onclick = (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (queue.has(c.video_id)) { queue.remove(c.video_id); toast("เอาออกจากคิวแล้ว"); }
+      else if (queue.add(c)) toast(`➕ เพิ่ม <b>${esc(c.title)}</b> เข้าคิวแล้ว`, "ok");
+    };
+    decorateCard(el);
+    return el;
+  }
+  function decorateCard(el) {
+    const b = jobs.get(el.dataset.vid);
+    $(".ready", el).hidden = !(b && b.status === "done");
+    $(".busy", el).hidden = !(b && ACTIVE.has(b.status));
+    const q = $(".qadd", el); const inQ = queue.has(el.dataset.vid);
+    q.classList.toggle("in", inQ); q.textContent = inQ ? "✓" : "+"; q.title = inQ ? "อยู่ในคิวแล้ว (กดเพื่อเอาออก)" : "เพิ่มเข้าคิว";
+    const ap = $(".act.prep", el), aq = $(".act.q", el);
+    if (ap) { ap.textContent = b && b.status === "done" ? "✓ พร้อมร้อง" : b && ACTIVE.has(b.status) ? "⏳ กำลังเตรียม" : "🎤 เตรียมไว้"; ap.classList.toggle("done", !!(b && b.status === "done")); ap.classList.toggle("busy", !!(b && ACTIVE.has(b.status))); }
+    if (aq) { aq.textContent = inQ ? "✓ อยู่ในคิว" : "➕ เข้าคิว"; aq.classList.toggle("done", inQ); }
+  }
+  function decorateCards() { document.querySelectorAll(".card[data-vid]").forEach(decorateCard); }
+  const briefToCard = (b) => ({ video_id: b.video_id, title: b.title, thumbnail: b.thumbnail, duration: b.duration, channel: "", views: null, job: b });
+
+  /* ------------------------------------------------------------- views */
+  function setNav(name) { document.querySelectorAll(".navbtn").forEach((a) => a.classList.toggle("active", a.dataset.nav === name)); }
+  function spinner() { view.innerHTML = '<div class="spinner"></div>'; }
+  let lastResults = [];
+  let maxDuration = 1200;
+  // Bumped on every route(); list pages check it after each await so a slow page
+  // can't paint over the one the user navigated to next.
+  let navToken = 0;
+
+  async function renderHome() {
+    setNav("home"); spinner();
+    let data;
+    const my = navToken;
+    try { data = await api.get("/api/kara/home"); maxDuration = data.max_duration_sec || maxDuration; }
+    catch (e) { if (my !== navToken) return; view.innerHTML = `<div class="empty"><div class="big">📡</div>โหลดหน้าแรกไม่ได้: ${esc(e.message)}<br><small>ตรวจสอบอินเทอร์เน็ตแล้วลองใหม่</small></div>`; return; }
+    if (my !== navToken) return;
+    view.innerHTML = "";
+    const lib = [...jobs.byVideo.values()].filter((b) => b.status === "done").slice(0, 12);
+    if (lib.length) {
+      view.insertAdjacentHTML("beforeend", `<div class="section-title">🎤 เพลงที่พร้อมร้องแล้ว <small>ร้องได้ทันที ไม่ต้องรอ</small></div>`);
+      const row = document.createElement("div"); row.className = "row";
+      lib.forEach((b) => row.appendChild(makeCard(briefToCard(b))));
+      view.appendChild(row);
+    }
+    for (const r of data.rows) {
+      if (!r.results.length) continue;
+      view.insertAdjacentHTML("beforeend", `<div class="section-title">${esc(r.title)} <small><a href="#/search?q=${encodeURIComponent(r.query)}">ดูทั้งหมด ›</a></small></div>`);
+      const row = document.createElement("div"); row.className = "row";
+      r.results.forEach((c) => row.appendChild(makeCard(c)));
+      view.appendChild(row);
+    }
+    view.insertAdjacentHTML("beforeend", `<div class="empty" style="padding:30px"><small>เพลงทั้งหมดประมวลผลบนเครื่องของคุณเอง ไม่มีการอัปโหลดไปที่ไหน</small></div>`);
+  }
+
+  async function renderSearch(q) {
+    setNav(null); $("#searchInput").value = q; spinner();
+    let data;
+    const my = navToken;
+    try { data = await api.get(`/api/kara/search?q=${encodeURIComponent(q)}`); }
+    catch (e) { if (my !== navToken) return; view.innerHTML = `<div class="empty"><div class="big">😵</div>${esc(e.message)}</div>`; return; }
+    if (my !== navToken) return;
+    lastResults = data.results; maxDuration = data.max_duration_sec || maxDuration;
+    view.innerHTML = `<div class="section-title">ผลการค้นหา “${esc(q)}” <small>${data.results.length} เพลง</small></div>`;
+    if (!data.results.length) { view.insertAdjacentHTML("beforeend", `<div class="empty"><div class="big">🔍</div>ไม่พบเพลง ลองคำค้นอื่นดูนะ</div>`); return; }
+    const grid = document.createElement("div"); grid.className = "grid";
+    data.results.forEach((c) => grid.appendChild(makeCard(c)));
+    view.appendChild(grid);
+  }
+
+  let libView = "all"; // "all" | playlist id
+  async function renderLibrary() {
+    setNav("library"); spinner();
+    const my = navToken;
+    await jobs.loadLibrary().catch(() => {});
+    if (my !== navToken) return;
+    const draw = () => {
+      const all = [...jobs.byVideo.values()];
+      const done = libraryDone();
+      const busy = all.filter((b) => ACTIVE.has(b.status));
+      const failed = all.filter((b) => b.status === "error");
+      const pl = libView === "all" ? null : playlists.get(libView);
+      if (libView !== "all" && !pl) libView = "all";
+      const list = pl ? pl.songs.map((v) => jobs.get(v)).filter((b) => b && b.status === "done") : done;
+      view.innerHTML = `
+        <div class="lib">
+          <aside class="lib-rail">
+            <h4>คลังเพลง</h4>
+            <button class="railbtn ${!pl ? "active" : ""}" data-id="all">🎤 ทุกเพลง <small>${done.length}</small></button>
+            <h4>เพลย์ลิสต์</h4>
+            ${playlists.items.map((p) => `<button class="railbtn ${pl && pl.id === p.id ? "active" : ""}" data-id="${p.id}">📂 ${esc(p.name)} <small>${p.songs.length}</small></button>`).join("")}
+            <button class="railbtn new" id="plNew">＋ สร้างเพลย์ลิสต์</button>
+          </aside>
+          <div class="lib-main">
+            <div class="lib-head">
+              <div class="section-title" style="margin:0">${pl ? "📂 " + esc(pl.name) : "🎤 พร้อมร้อง"} <small>${list.length} เพลง</small></div>
+              <div class="lib-actions">
+                ${list.length ? `<button class="act" id="plPlayAll">▶ เล่นทั้งหมด</button><button class="act" id="plQueueAll">➕ เข้าคิวทั้งหมด</button>` : ""}
+                ${pl ? `<button class="act" id="plRename">✏️ เปลี่ยนชื่อ</button><button class="act danger" id="plDelete">🗑 ลบเพลย์ลิสต์</button>` : ""}
+              </div>
+            </div>
+            <div class="liblist" id="libList"></div>
+            ${!pl && busy.length ? `<div class="section-title" style="margin-top:28px">⏳ กำลังเตรียม <small>${busy.length}</small></div><div class="liblist" id="libBusy"></div>` : ""}
+            ${!pl && failed.length ? `<div class="section-title" style="margin-top:28px">⚠️ ไม่สำเร็จ <small>${failed.length}</small></div><div class="liblist" id="libFailed"></div>` : ""}
+          </div>
+        </div>`;
+      const lm = $("#libList");
+      if (!list.length) lm.innerHTML = `<div class="empty" style="padding:40px"><div class="big">${pl ? "📂" : "🎵"}</div>${pl ? "เพลย์ลิสต์นี้ยังว่าง — กดปุ่ม 📂 ที่เพลงในคลังเพื่อเพิ่ม" : "ยังไม่มีเพลงในคลัง<br><small>ค้นหาเพลงแล้วกด “ทำเป็นคาราโอเกะ”</small>"}</div>`;
+      list.forEach((b) => lm.appendChild(libRow(b, { playlistId: pl ? pl.id : null, allowDelete: !pl })));
+      if ($("#libBusy")) busy.forEach((b) => $("#libBusy").appendChild(libRow({ ...b, title: b.title || "กำลังเตรียม…" }, { sub: stageTh(b.stage) })));
+      if ($("#libFailed")) failed.forEach((b) => { const r = libRow(b, { allowDelete: true, sub: "ไม่สำเร็จ — เปิดเพลงเพื่อลองใหม่" }); lm.parentElement.querySelector("#libFailed").appendChild(r); });
+      view.querySelectorAll(".railbtn[data-id]").forEach((btn) => btn.onclick = () => { libView = btn.dataset.id; draw(); });
+      $("#plNew").onclick = () => { const name = prompt("ชื่อเพลย์ลิสต์ใหม่"); if (name && name.trim()) { libView = playlists.create(name).id; draw(); } };
+      if ($("#plRename")) $("#plRename").onclick = () => { const name = prompt("ชื่อใหม่", pl.name); if (name && name.trim()) { playlists.rename(pl.id, name); draw(); } };
+      if ($("#plDelete")) $("#plDelete").onclick = () => { if (confirm(`ลบเพลย์ลิสต์ “${pl.name}”? (เพลงยังอยู่ในคลัง)`)) { playlists.remove(pl.id); libView = "all"; draw(); } };
+      if ($("#plQueueAll")) $("#plQueueAll").onclick = () => { let n = 0; list.forEach((b) => { if (queue.add(briefToCard(b))) n++; }); toast(`➕ เพิ่มเข้าคิว ${n} เพลง`, "ok"); };
+      if ($("#plPlayAll")) $("#plPlayAll").onclick = () => { list.slice(1).forEach((b) => queue.add(briefToCard(b))); autoplayNext = true; location.hash = `#/watch/${list[0].video_id}`; };
+    };
+    draw();
+    const onChange = () => { if (location.hash.startsWith("#/library")) draw(); };
+    ["kara:queue", "kara:playlists", "kara:library"].forEach((ev) => document.addEventListener(ev, onChange));
+    pageCleanup = () => ["kara:queue", "kara:playlists", "kara:library"].forEach((ev) => document.removeEventListener(ev, onChange));
+  }
+
+  function queueListHTML(currentVid) {
+    if (!queue.items.length) return `<p class="hint muted">คิวว่าง — กดปุ่ม <b>+</b> บนเพลงไหนก็ได้เพื่อเพิ่มเข้าคิว เพลงจะถูกเตรียมล่วงหน้าให้อัตโนมัติ</p>`;
+    return `<div class="qlist">` + queue.items.map((c, i) => {
+      const b = jobs.get(c.video_id);
+      const st = b ? (b.status === "done" ? `<span class="qst ok">พร้อม</span>` : ACTIVE.has(b.status) ? `<span class="qst busy">${esc(stageTh(b.stage))}</span>` : `<span class="qst err">ไม่สำเร็จ</span>`) : `<span class="qst">รอเตรียม</span>`;
+      return `<div class="qitem ${c.video_id === currentVid ? "now" : ""}" data-vid="${c.video_id}">
+        <span class="qn">${i + 1}</span>
+        <img src="${esc(c.thumbnail || `https://i.ytimg.com/vi/${c.video_id}/default.jpg`)}" alt="" />
+        <a class="qtitle" href="#/watch/${c.video_id}">${esc(c.title)}<br>${st} <small>${fmtDur(c.duration)}</small></a>
+        <span class="qbtns"><button data-act="up" title="เลื่อนขึ้น">↑</button><button data-act="down" title="เลื่อนลง">↓</button><button data-act="rm" title="เอาออก">✕</button></span>
+      </div>`;
+    }).join("") + `</div>
+      <div class="qfoot"><label><input type="checkbox" id="autoNext" ${queue.autoNext ? "checked" : ""}/> จบเพลงแล้วเล่นเพลงถัดไปอัตโนมัติ</label><button class="linkbtn" id="qClear">ล้างคิว</button></div>`;
+  }
+  function bindQueueList(root) {
+    // Clicking a song in the queue plays it right away (and takes it out of the waiting list).
+    root.querySelectorAll(".qitem .qtitle, .qitem img").forEach((el) => el.onclick = (e) => {
+      e.preventDefault();
+      const vid = el.closest(".qitem").dataset.vid;
+      queue.remove(vid);
+      if (location.hash === `#/watch/${vid}`) return; // already on it
+      autoplayNext = true;
+      location.hash = `#/watch/${vid}`;
+    });
+    root.querySelectorAll(".qitem button").forEach((b) => b.onclick = (e) => {
+      e.preventDefault(); const vid = b.closest(".qitem").dataset.vid;
+      if (b.dataset.act === "rm") queue.remove(vid); else queue.move(vid, b.dataset.act === "up" ? -1 : 1);
+    });
+    const an = $("#autoNext", root); if (an) an.onchange = () => { queue.autoNext = an.checked; queue.save(); };
+    const cl = $("#qClear", root); if (cl) cl.onclick = () => { if (confirm("ล้างคิวทั้งหมด?")) queue.clear(); };
+  }
+
+  function renderQueuePage() {
+    setNav("queue");
+    const draw = () => {
+      view.innerHTML = `<div class="section-title">📋 คิวเพลง <small>${queue.items.length} เพลง</small></div>
+        ${queue.items.length ? `<a class="bigbtn" style="max-width:420px;margin-bottom:18px" href="#/watch/${queue.items[0].video_id}">▶ เริ่มร้องจากเพลงแรก</a>` : ""}
+        <div class="qwrap">${queueListHTML(null)}</div>`;
+      bindQueueList(view);
+    };
+    draw();
+    document.addEventListener("kara:queue", draw);
+    pageCleanup = () => document.removeEventListener("kara:queue", draw);
+  }
+
+  /* ------------------------------------------------- karaoke audio engine */
+  class KaraEngine {
+    constructor() {
+      this.ctx = null; this.buffers = null; this.master = null;
+      this.vocal = 0; this.music = 1; this.pitch = 0; this.tempo = 1;
+      this.playing = false; this.startOffset = 0; this.startCtx = 0;
+      // plain path
+      this.sources = null; this.vocalGain = null; this.musicGain = null;
+      // shift path
+      this.ST = null; this.shifter = null; this.shiftGain = null; this.mixed = null; this.mixDirty = true;
+      this.remixTimer = null; this.bufferSize = 1024;
+      this.onended = null;
+      // Loudness normalisation: every song is brought to TARGET_LUFS (what streaming
+      // services use) with a hard limiter after the master gain so boosts cannot clip.
+      this.lufs = null; this.normOn = true; this.limiter = null;
+    }
+    static TARGET_LUFS = -14;
+    static MAX_DB = 12;
+    get normDb() {
+      if (!this.normOn || this.lufs == null) return 0;
+      return clamp(KaraEngine.TARGET_LUFS - this.lufs, -KaraEngine.MAX_DB, KaraEngine.MAX_DB);
+    }
+    get normGain() { return Math.pow(10, this.normDb / 20); }
+    _applyNorm() { if (this.master) this.master.gain.setTargetAtTime(this.normGain, this.ctx.currentTime, 0.05); }
+    setLoudness(lufs) { this.lufs = lufs; this._applyNorm(); }
+    setNorm(on) { this.normOn = on; this._applyNorm(); }
+    async load(vocalsUrl, musicUrl) {
+      if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const fetchBuf = async (u) => this.ctx.decodeAudioData(await (await fetch(u)).arrayBuffer());
+      const [v, m] = await Promise.all([fetchBuf(vocalsUrl), fetchBuf(musicUrl)]);
+      this.buffers = { vocals: v, music: m };
+      this.master = this.ctx.createGain();
+      const lim = this.ctx.createDynamicsCompressor();
+      lim.threshold.value = -1.5; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.002; lim.release.value = 0.12;
+      this.master.connect(lim); lim.connect(this.ctx.destination); this.limiter = lim;
+      this._applyNorm();
+      this.vocalGain = this.ctx.createGain(); this.musicGain = this.ctx.createGain();
+      this.vocalGain.connect(this.master); this.musicGain.connect(this.master);
+      this.shiftGain = this.ctx.createGain(); this.shiftGain.connect(this.master);
+      this.setVocal(this.vocal); this.setMusic(this.music);
+    }
+    get duration() { return this.buffers ? this.buffers.music.duration : 0; }
+    get useShift() { return this.pitch !== 0 || this.tempo !== 1; }
+    // SoundTouch reports the *source* position it has consumed, which runs ahead of what the
+    // speakers are playing by its internal sequence/overlap window plus two ScriptProcessor
+    // buffers. Measured ~0.15 s at 1024 frames; subtract so sync against YouTube stays honest.
+    get latency() { return this.shifter ? (this.bufferSize * 2) / this.ctx.sampleRate + 0.11 : 0; }
+    get currentTime() {
+      if (!this.ctx) return 0;
+      if (!this.playing) return this.startOffset;
+      if (this.shifter) return clamp(this.shifter.timePlayed - this.latency, 0, this.duration);
+      return this.startOffset + (this.ctx.currentTime - this.startCtx);
+    }
+    _stopPlain() { if (this.sources) { this.sources.forEach((s) => { s.onended = null; try { s.stop(); } catch (_) {} }); this.sources = null; } }
+    _stopShift() { if (this.shifter) { try { this.shifter.disconnect(); } catch (_) {} this.shifter = null; } }
+    async _ensureST() { if (!this.ST) this.ST = await import("/kara/vendor/soundtouch.js"); }
+    _mix() {
+      const { vocals, music } = this.buffers;
+      const len = Math.max(vocals.length, music.length);
+      const out = this.ctx.createBuffer(2, len, music.sampleRate);
+      const vg = this.vocal * this.vocal, mg = this.music;
+      for (let ch = 0; ch < 2; ch++) {
+        const o = out.getChannelData(ch);
+        const m = music.getChannelData(Math.min(ch, music.numberOfChannels - 1));
+        const v = vocals.getChannelData(Math.min(ch, vocals.numberOfChannels - 1));
+        for (let i = 0; i < len; i++) o[i] = (m[i] || 0) * mg + (v[i] || 0) * vg;
+      }
+      this.mixed = out; this.mixDirty = false;
+    }
+    async play(at) {
+      if (!this.buffers) return;
+      if (this.ctx.state === "suspended") await this.ctx.resume();
+      const off = clamp(at ?? this.startOffset, 0, this.duration);
+      this._stopPlain(); this._stopShift();
+      if (this.useShift) {
+        await this._ensureST();
+        if (this.mixDirty || !this.mixed) this._mix();
+        const sh = new this.ST.PitchShifter(this.ctx, this.mixed, this.bufferSize, () => { if (this.onended) this.onended(); });
+        sh.pitchSemitones = this.pitch; sh.tempo = this.tempo;
+        sh.percentagePlayed = off / this.duration;
+        sh.connect(this.shiftGain);
+        this.shifter = sh;
+      } else {
+        const mk = (buf, gain) => { const s = this.ctx.createBufferSource(); s.buffer = buf; s.connect(gain); s.start(0, off); return s; };
+        this.sources = [mk(this.buffers.vocals, this.vocalGain), mk(this.buffers.music, this.musicGain)];
+        this.sources[1].onended = () => { if (this.playing && this.onended) this.onended(); };
+      }
+      this.startCtx = this.ctx.currentTime; this.startOffset = off; this.playing = true;
+    }
+    pause() { if (!this.playing) return; this.startOffset = this.currentTime; this._stopPlain(); this._stopShift(); this.playing = false; }
+    seek(t) { if (this.playing) this.play(t); else this.startOffset = clamp(t, 0, this.duration); }
+    _restart() { if (this.playing) this.play(this.currentTime); }
+    _scheduleRemix() {
+      this.mixDirty = true;
+      if (!this.useShift) return;
+      clearTimeout(this.remixTimer);
+      this.remixTimer = setTimeout(() => this._restart(), 250);
+    }
+    setVocal(v) { this.vocal = v; if (this.vocalGain) this.vocalGain.gain.setTargetAtTime(v * v, this.ctx.currentTime, 0.03); this._scheduleRemix(); }
+    setMusic(v) { this.music = v; if (this.musicGain) this.musicGain.gain.setTargetAtTime(v, this.ctx.currentTime, 0.03); this._scheduleRemix(); }
+    setPitch(semi) {
+      semi = clamp(Math.round(semi), -6, 6);
+      const wasShift = this.useShift; this.pitch = semi;
+      if (this.shifter && this.useShift) this.shifter.pitchSemitones = semi;
+      if (wasShift !== this.useShift) this._restart();
+    }
+    setTempo(t) {
+      t = clamp(t, 0.5, 1.5);
+      const wasShift = this.useShift; this.tempo = t;
+      if (this.shifter && this.useShift) this.shifter.tempo = t;
+      if (wasShift !== this.useShift) this._restart();
+    }
+    destroy() { this.pause(); clearTimeout(this.remixTimer); if (this.ctx) { this.ctx.close(); this.ctx = null; } this.buffers = null; }
+  }
+
+  /* ------------------------------------------------------------ mic */
+  class MicChain {
+    constructor() { this.ctx = null; this.stream = null; this.nodes = null; this.volume = 0.8; this.echo = 0.35; this.enabled = false; this.wasOn = false; }
+    _impulse(ctx, seconds = 1.6, decay = 2.5) {
+      const rate = ctx.sampleRate, len = Math.floor(rate * seconds), buf = ctx.createBuffer(2, len, rate);
+      for (let ch = 0; ch < 2; ch++) { const d = buf.getChannelData(ch); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decay); }
+      return buf;
+    }
+    async enable(ctx) {
+      if (this.enabled) return;
+      this.ctx = ctx;
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, latency: 0 }, video: false });
+      const src = ctx.createMediaStreamSource(this.stream);
+      const inGain = ctx.createGain();
+      const dry = ctx.createGain();
+      const delay = ctx.createDelay(1.0); delay.delayTime.value = 0.26;
+      const fb = ctx.createGain(); fb.gain.value = 0.35;
+      const wet = ctx.createGain();
+      const conv = ctx.createConvolver(); conv.buffer = this._impulse(ctx);
+      const rev = ctx.createGain();
+      const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 90;
+      src.connect(hp); hp.connect(inGain);
+      inGain.connect(dry); dry.connect(ctx.destination);
+      inGain.connect(delay); delay.connect(fb); fb.connect(delay); delay.connect(wet); wet.connect(ctx.destination);
+      inGain.connect(conv); conv.connect(rev); rev.connect(ctx.destination);
+      this.nodes = { src, hp, inGain, dry, delay, fb, wet, conv, rev };
+      this.enabled = true;
+      this.setVolume(this.volume); this.setEcho(this.echo);
+    }
+    disable() {
+      if (!this.enabled) return;
+      Object.values(this.nodes).forEach((n) => { try { n.disconnect(); } catch (_) {} });
+      this.stream.getTracks().forEach((t) => t.stop());
+      this.nodes = null; this.stream = null; this.enabled = false;
+    }
+    setVolume(v) { this.volume = v; if (this.nodes) this.nodes.inGain.gain.setTargetAtTime(v * 1.5, this.ctx.currentTime, 0.02); }
+    setEcho(x) {
+      this.echo = x;
+      if (!this.nodes) return;
+      const t = this.ctx.currentTime;
+      this.nodes.wet.gain.setTargetAtTime(x * 0.55, t, 0.02);
+      this.nodes.fb.gain.setTargetAtTime(0.25 + x * 0.3, t, 0.02);
+      this.nodes.rev.gain.setTargetAtTime(x * 0.45, t, 0.02);
+    }
+  }
+  const mic = new MicChain();
+
+  /* ---------------------------------------------------- youtube iframe */
+  let ytReady = null;
+  function loadYT() {
+    if (ytReady) return ytReady;
+    ytReady = new Promise((res) => {
+      window.onYouTubeIframeAPIReady = () => res(window.YT);
+      const s = document.createElement("script"); s.src = "https://www.youtube.com/iframe_api"; document.head.appendChild(s);
+      setTimeout(() => res(window.YT || null), 8000);
+    });
+    return ytReady;
+  }
+
+  /* ---------------------------------------------------------- watch view */
+  let pageCleanup = null;
+  let autoplayNext = false;
+  // Settings that survive switching songs.
+  const prefs = { vocal: 0, music: 1, pitch: 0, tempo: 1, norm: localStorage.getItem("kara.norm") !== "0", lyricsOn: localStorage.getItem("kara.lyrics") !== "0", lyricsPos: localStorage.getItem("kara.lyricsPos") || "below" };
+
+  let watchToken = 0;
+  async function renderWatch(vid) {
+    setNav(null); view.classList.add("watch-page");
+    // Guard against a stale page finishing its async setup after the user moved on:
+    // every await below re-checks alive() and bails out, and cleanup is registered
+    // before the first await so route() can tear this page down at any point.
+    const myToken = ++watchToken;
+    const alive = () => watchToken === myToken;
+    const wantAutoplay = autoplayNext; autoplayNext = false;
+    const known = lastResults.find((c) => c.video_id === vid) || queue.items.find((c) => c.video_id === vid) || null;
+    let brief = jobs.get(vid) || null;
+    const title0 = (known && known.title) || (brief && brief.title) || "";
+    const card = { video_id: vid, title: title0, thumbnail: known ? known.thumbnail : brief && brief.thumbnail, duration: known ? known.duration : brief && brief.duration, channel: known ? known.channel : "" };
+
+    view.innerHTML = `
+      <div class="watch">
+        <div>
+          <div class="player-wrap" id="playerWrap">
+            <div id="yt"></div>
+            <img class="poster" id="poster" hidden alt="" />
+            <div class="kara-on-tag" id="karaTag" hidden>🎤 โหมดคาราโอเกะ</div>
+            <div class="audio-only-note" id="audioOnlyNote" hidden>วิดีโอนี้เจ้าของไม่อนุญาตให้ฝัง — เล่นเฉพาะเสียง</div>
+            <div class="lyric-overlay" id="lyricOverlay" hidden>
+              <div class="ly cur" id="lyCur"></div>
+              <div class="ly next" id="lyNext"></div>
+            </div>
+          </div>
+          <div class="lyric-below" id="lyricBelow" hidden></div>
+          <div class="watch-head">
+            <div>
+              <div class="watch-title" id="wTitle">${esc(title0)}</div>
+              <div class="watch-sub" id="wSub">${card.channel ? `<span>${esc(card.channel)}</span>` : ""}</div>
+            </div>
+            <button class="qbtn" id="qToggle"></button>
+          </div>
+          <div class="transport" id="transport" hidden>
+            <button class="pp" id="ppBtn" aria-label="เล่น/หยุด">▶</button>
+            <button class="nx" id="nextBtn" title="เพลงถัดไปในคิว (N)" aria-label="เพลงถัดไป">⏭</button>
+            <span class="time" id="tCur">0:00</span>
+            <input type="range" class="seek" id="seek" min="0" max="1000" value="0" />
+            <span class="time" id="tDur">0:00</span>
+          </div>
+          <div class="panel" id="panel"></div>
+          <div class="panel lyrics" id="lyricsPanel" hidden></div>
+          <div class="panel mic" id="micPanel" hidden></div>
+        </div>
+        <aside class="side">
+          <div class="side-block">
+            <h4>📋 คิวเพลง <small id="qCount"></small></h4>
+            <div id="queueBox"></div>
+          </div>
+          <div class="side-block" id="libBlock" hidden>
+            <h4>🎤 คลังเพลง <small><select id="libPick"></select> <button class="linkbtn" id="libClose">ซ่อน</button></small></h4>
+            <div class="liblist compact" id="libCol"></div>
+          </div>
+          <div class="side-block">
+            <h4>🔎 หาเพลงถัดไป <small>เตรียมไว้ล่วงหน้าได้เลย</small></h4>
+            <form class="side-search" id="sideSearch" autocomplete="off">
+              <input id="sideQ" type="search" placeholder="ชื่อเพลง หรือ ศิลปิน" aria-label="ค้นหาเพลงถัดไป" />
+              <button type="submit" aria-label="ค้นหา">ค้นหา</button>
+            </form>
+            <div class="side-sub" id="sideTitle">เพลงที่เกี่ยวข้อง</div>
+            <div class="list" id="sideList"><div class="spinner"></div></div>
+          </div>
+        </aside>
+      </div>`;
+
+    const panel = $("#panel");
+    const engine = new KaraEngine();
+    engine.vocal = prefs.vocal; engine.music = prefs.music; engine.pitch = prefs.pitch; engine.tempo = prefs.tempo; engine.normOn = prefs.norm;
+    let player = null, playerOk = false, audioOnly = false, karaOn = false, syncTimer = null, uiTimer = null;
+    let seeking = false, ended = false, shiftNoteTimer = null;
+    let lyrics = null, lyricsSearched = false, lyricIdx = -2, lyricTimer = null;
+    window.__kara = { engine, mic, queue, get player() { return player; }, get karaOn() { return karaOn; }, get audioOnly() { return audioOnly; } };
+    let offJobs = () => {}, onKey = null;
+    pageCleanup = () => {
+      watchToken++; // invalidates this page's pending awaits
+      offJobs(); clearInterval(syncTimer); clearInterval(uiTimer); clearTimeout(shiftNoteTimer); clearInterval(lyricTimer);
+      if (onKey) document.removeEventListener("keydown", onKey);
+      document.removeEventListener("kara:queue", drawQueue);
+      ["kara:playlists", "kara:library", "kara:queue"].forEach((ev) => document.removeEventListener(ev, onLibEvt));
+      delete window.__kara.toggleLib;
+      if (mic.enabled) { mic.disable(); mic.wasOn = true; }
+      engine.destroy(); try { player && player.destroy(); } catch (_) {}
+    };
+
+    /* ---- library column (opened from the nav while a song plays) ---- */
+    let libOpen = localStorage.getItem("kara.libcol") === "1";
+    let libColView = "all";
+    function drawLibCol() {
+      const blk = $("#libBlock"); if (!blk) return;
+      blk.hidden = !libOpen;
+      if (!libOpen) return;
+      const sel = $("#libPick");
+      sel.innerHTML = `<option value="all">ทุกเพลง</option>` + playlists.items.map((p) => `<option value="${p.id}" ${libColView === p.id ? "selected" : ""}>📂 ${esc(p.name)}</option>`).join("");
+      sel.value = playlists.get(libColView) ? libColView : "all";
+      const pl = playlists.get(sel.value);
+      const list = (pl ? pl.songs.map((v) => jobs.get(v)).filter((b) => b && b.status === "done") : libraryDone()).filter((b) => b.video_id !== vid);
+      const col = $("#libCol"); col.innerHTML = list.length ? "" : `<p class="hint muted">ยังไม่มีเพลงพร้อมร้อง</p>`;
+      list.forEach((b) => col.appendChild(libRow(b, { playlistId: pl ? pl.id : null })));
+    }
+    $("#libPick").onchange = (e) => { libColView = e.target.value; drawLibCol(); };
+    $("#libClose").onclick = () => { libOpen = false; localStorage.setItem("kara.libcol", "0"); drawLibCol(); };
+    window.__kara.toggleLib = () => { libOpen = !libOpen; localStorage.setItem("kara.libcol", libOpen ? "1" : "0"); drawLibCol(); if (libOpen) $("#libBlock").scrollIntoView({ behavior: "smooth", block: "start" }); };
+    const onLibEvt = () => drawLibCol();
+    ["kara:playlists", "kara:library", "kara:queue"].forEach((ev) => document.addEventListener(ev, onLibEvt));
+    drawLibCol();
+
+    /* ---- queue box ---- */
+    function drawQueue() {
+      $("#qCount").textContent = queue.items.length ? `${queue.items.length} เพลง` : "";
+      const box = $("#queueBox"); box.innerHTML = queueListHTML(vid); bindQueueList(box);
+      const t = $("#qToggle"); const inQ = queue.has(vid);
+      t.textContent = inQ ? "✓ อยู่ในคิว" : "➕ เพิ่มเข้าคิว"; t.classList.toggle("in", inQ);
+    }
+    $("#qToggle").onclick = () => { if (queue.has(vid)) queue.remove(vid); else queue.add({ ...card, title: $("#wTitle").textContent || title0 }); };
+    document.addEventListener("kara:queue", drawQueue);
+    drawQueue();
+
+    function playNext(auto = false) {
+      const nx = queue.shift(vid);
+      if (!nx) { if (!auto) toast("ไม่มีเพลงถัดไปในคิว"); return false; }
+      autoplayNext = true;
+      location.hash = `#/watch/${nx.video_id}`;
+      return true;
+    }
+    function onEnded() {
+      if (ended) return; ended = true;
+      if (queue.autoNext && queue.items.some((c) => c.video_id !== vid)) { toast("⏭ เพลงถัดไป…"); setTimeout(() => playNext(true), 800); }
+    }
+    engine.onended = () => { if (audioOnly) { engine.pause(); engine.startOffset = 0; onEnded(); } };
+
+    /* ---- YouTube player ---- */
+    const YT = await loadYT();
+    if (!alive()) return;
+    if (YT) {
+      player = new YT.Player("yt", {
+        videoId: vid, width: "100%", height: "100%",
+        playerVars: { rel: 0, modestbranding: 1, playsinline: 1, origin: location.origin, enablejsapi: 1 },
+        events: {
+          onReady: () => { if (!alive()) return; playerOk = true; $("#transport").hidden = false; updateDur(); applyYtVolume();
+            hideYtCaptions(); setTimeout(hideYtCaptions, 1500); if (wantAutoplay) { try { player.playVideo(); } catch (_) {} } },
+          onError: (e) => { if ([101, 150, 100, 2].includes(e.data)) goAudioOnly(); },
+          onStateChange: (e) => onYTState(e.data),
+        },
+      });
+    } else goAudioOnly();
+
+    function goAudioOnly() {
+      audioOnly = true; playerOk = false;
+      $("#yt").hidden = true;
+      const p = $("#poster"); p.src = card.thumbnail || `https://i.ytimg.com/vi/${vid}/maxresdefault.jpg`; p.hidden = false;
+      $("#audioOnlyNote").hidden = false;
+      $("#transport").hidden = !(brief && brief.status === "done");
+      renderPanel();
+    }
+    // Our lyric overlay replaces YouTube's own captions. The captions module loads lazily
+    // (and re-enables from the viewer's YouTube preference), so switch it off on ready AND
+    // every time playback starts. Both APIs are undocumented-but-long-standing.
+    function hideYtCaptions() {
+      if (!player) return;
+      try { player.setOption("captions", "track", {}); } catch (_) {}
+      try { player.unloadModule("captions"); } catch (_) {}
+      try { player.unloadModule("cc"); } catch (_) {}
+    }
+    function onYTState(s) {
+      if (s === YT.PlayerState.PLAYING) { hideYtCaptions(); setTimeout(hideYtCaptions, 800); }
+      if (s === YT.PlayerState.ENDED) onEnded();
+      if (s === YT.PlayerState.PLAYING) ended = false;
+      if (!karaOn || !engine.buffers) return;
+      if (s === YT.PlayerState.PLAYING) engine.play(player.getCurrentTime());
+      else engine.pause();
+      updatePP();
+    }
+
+    const isPlaying = () => audioOnly ? engine.playing : (playerOk && player.getPlayerState && player.getPlayerState() === 1);
+    const curTime = () => audioOnly ? engine.currentTime : (playerOk ? player.getCurrentTime() || 0 : 0);
+    const durTime = () => audioOnly ? engine.duration : (playerOk ? player.getDuration() || 0 : engine.duration);
+    function updatePP() { $("#ppBtn").textContent = isPlaying() ? "❚❚" : "▶"; }
+    function updateDur() { $("#tDur").textContent = fmtDur(durTime()); }
+    function togglePlay() {
+      if (audioOnly) { if (!engine.buffers) return; if (engine.playing) engine.pause(); else { ended = false; engine.play(engine.currentTime >= engine.duration - 0.2 ? 0 : undefined); } }
+      else if (playerOk) { isPlaying() ? player.pauseVideo() : player.playVideo(); }
+      updatePP();
+    }
+    function seekTo(t) {
+      t = clamp(t, 0, durTime());
+      if (audioOnly) engine.seek(t); else if (playerOk) { player.seekTo(t, true); if (karaOn) engine.seek(t); }
+    }
+    $("#ppBtn").onclick = togglePlay;
+    $("#nextBtn").onclick = () => playNext(false);
+    const seekEl = $("#seek");
+    seekEl.oninput = () => { seeking = true; $("#tCur").textContent = fmtDur(seekEl.value / 1000 * durTime()); };
+    seekEl.onchange = () => { seeking = false; seekTo(seekEl.value / 1000 * durTime()); };
+    uiTimer = setInterval(() => {
+      if (seeking) return;
+      const d = durTime(); if (!d) return;
+      $("#tCur").textContent = fmtDur(curTime()); seekEl.value = Math.round(curTime() / d * 1000); updatePP();
+    }, 250);
+    syncTimer = setInterval(() => {
+      if (!karaOn || audioOnly || !playerOk || !engine.buffers) return;
+      const playing = isPlaying();
+      if (playing && !engine.playing) engine.play(player.getCurrentTime());
+      else if (!playing && engine.playing) engine.pause();
+      else if (playing && Math.abs(engine.currentTime - player.getCurrentTime()) > (engine.shifter ? 0.4 : 0.25)) engine.play(player.getCurrentTime());
+    }, 400);
+
+    /* ---- karaoke on/off ---- */
+    function applyVideoRate() { if (playerOk) { try { player.setPlaybackRate(karaOn ? engine.tempo : 1); } catch (_) {} } }
+    // YouTube can only be turned down, not up: apply the attenuating half of the correction.
+    function applyYtVolume() { if (playerOk) { try { player.setVolume(clamp(Math.round(100 * Math.min(1, engine.normGain)), 5, 100)); } catch (_) {} } }
+    async function ensureLoudness() {
+      if (engine.lufs != null) return;
+      if (brief && brief.lufs != null) { engine.setLoudness(brief.lufs); applyYtVolume(); renderNormRow(); return; }
+      if (!brief || brief.status !== "done") return;
+      try {
+        const d = await api.get(`/api/kara/loudness/${brief.job_id}`);
+        if (!alive()) return;
+        if (d.lufs != null) { brief.lufs = d.lufs; engine.setLoudness(d.lufs); applyYtVolume(); renderNormRow(); }
+      } catch (_) {}
+    }
+    function renderNormRow() {
+      const el = $("#normRow"); if (!el) return;
+      const db = engine.normDb;
+      $("#normVal", el).textContent = engine.lufs == null ? "กำลังวัด…" : (engine.normOn ? `${db >= 0 ? "+" : ""}${db.toFixed(1)} dB` : "ปิด");
+      $("#normSwitch", el).classList.toggle("on", engine.normOn);
+      $("#normHint", el).textContent = engine.lufs == null ? "" : `เพลงนี้วัดได้ ${engine.lufs.toFixed(1)} LUFS → ปรับให้อยู่ที่ ${KaraEngine.TARGET_LUFS} LUFS เท่ากันทุกเพลง`;
+    }
+    async function setKara(on) {
+      if (on && !engine.buffers) return;
+      karaOn = on;
+      $("#karaTag").hidden = !on;
+      if (playerOk) {
+        if (on) { player.mute(); applyVideoRate(); if (isPlaying()) engine.play(player.getCurrentTime()); }
+        else { engine.pause(); player.unMute(); applyVideoRate(); applyYtVolume(); }
+      } else if (audioOnly && !on) engine.pause();
+      renderPanel();
+    }
+
+    /* ---- panel ---- */
+    function renderPanel() {
+      const b = brief;
+      const tooLong = !!(card.duration && card.duration > maxDuration);
+      if (!b || b.status === "error" || b.status === "cancelled" || b.status === "unavailable") {
+        panel.innerHTML = `
+          <h3>อยากร้องเพลงนี้ไหม?</h3>
+          <p class="hint">กดปุ่มด้านล่าง เครื่องของคุณจะแยกเสียงนักร้องออกให้ เหลือแค่ดนตรี ใช้เวลาประมาณ 1–3 นาที (ขึ้นกับความแรงของเครื่อง) ระหว่างรอจะไปหาเพลงอื่นต่อก็ได้ เสร็จแล้วจะแจ้งเตือน</p>
+          ${b && b.status === "error" ? `<div class="error-box">ครั้งก่อนไม่สำเร็จ: ${esc(b.error_detail || b.error || "")}<br>ลองอีกครั้งได้เลย</div><br>` : ""}
+          ${tooLong ? `<div class="error-box">เพลงนี้ยาว ${fmtDur(card.duration)} เกินกำหนด ${Math.round(maxDuration / 60)} นาที — เลือกคลิปเพลงเดี่ยวแทนคลิปรวมเพลงนะ</div>` : `<button class="bigbtn" id="prepBtn">🎤 ทำเป็นคาราโอเกะ</button>`}`;
+        if (!tooLong) $("#prepBtn").onclick = prepare;
+        $("#micPanel").hidden = true; $("#lyricsPanel").hidden = true;
+        return;
+      }
+      if (ACTIVE.has(b.status)) {
+        const pct = Math.round((b.progress || 0) * 100);
+        const indet = !/\d+%/.test(b.stage || "");
+        panel.innerHTML = `
+          <h3>⏳ กำลังเตรียมคาราโอเกะ…</h3>
+          <p class="hint">ฟังต้นฉบับไปก่อนได้เลย พอเสร็จปุ่มจะเปลี่ยนเป็นสวิตช์เปิดโหมดคาราโอเกะ</p>
+          <div class="progress ${indet ? "indeterminate" : ""}"><div style="width:${pct}%"></div></div>
+          <div class="stage"><b>${esc(stageTh(b.stage))}</b><span>${indet ? "" : pct + "%"}</span></div>`;
+        $("#micPanel").hidden = true;
+        return;
+      }
+      if (b.status === "done") {
+        const loaded = !!engine.buffers;
+        const vp = Math.round(engine.vocal * 100), mp = Math.round(engine.music * 100);
+        const tp = Math.round(engine.tempo * 100);
+        const tempoUI = `<div class="stepper"><button id="tempoDown" title="ช้าลง 5%">−</button><input type="range" id="tempoRange" min="70" max="130" step="5" value="${tp}" /><button id="tempoUp" title="เร็วขึ้น 5%">+</button><button id="tempoReset" class="mini" title="ความเร็วปกติ">100</button></div>`;
+        panel.innerHTML = `
+          <div class="toggle-row">
+            <div class="lbl">โหมดคาราโอเกะ <small>${loaded ? (karaOn ? "เปิดอยู่ — เสียงนักร้องถูกตัดออก" : "ปิดอยู่ — ได้ยินต้นฉบับ") : "กำลังโหลดเสียง…"}</small></div>
+            <button class="switch ${karaOn ? "on" : ""}" id="karaSwitch" ${loaded ? "" : "disabled"} aria-label="เปิด/ปิดคาราโอเกะ"></button>
+          </div>
+          <div class="controls" ${karaOn ? "" : "hidden"}>
+            <div class="vocal">
+              <div class="lbl"><span>🎤 เสียงนักร้อง</span><b id="vocalPct">${vp}%</b></div>
+              <input type="range" id="vocalRange" min="0" max="100" value="${vp}" />
+              <div class="presets">
+                <button data-v="0">ร้องเอง (0%)</button>
+                <button data-v="0.3">ไกด์เบา ๆ (30%)</button>
+                <button data-v="0.6">ฝึกร้อง (60%)</button>
+                <button data-v="1">ต้นฉบับ (100%)</button>
+              </div>
+            </div>
+            <div class="music-vol">
+              <div class="lbl"><span>🎶 เสียงดนตรี</span><span id="musicPct">${mp}%</span></div>
+              <input type="range" id="musicRange" min="0" max="100" value="${mp}" />
+            </div>
+            <div class="row2">
+              <div class="ctl">
+                <div class="lbl"><span>🎹 คีย์เพลง</span><b id="pitchVal">${engine.pitch > 0 ? "+" : ""}${engine.pitch}</b></div>
+                <div class="stepper"><button id="pitchDown" title="ลดคีย์ ( [ )">−</button><input type="range" id="pitchRange" min="-6" max="6" value="${engine.pitch}" /><button id="pitchUp" title="เพิ่มคีย์ ( ] )">+</button><button id="pitchReset" class="mini" title="กลับคีย์เดิม">0</button></div>
+              </div>
+              <div class="ctl">
+                <div class="lbl"><span>⏱ ความเร็ว (เทมโป้)</span><b id="tempoVal">${tp}%</b></div>
+                ${tempoUI}
+              </div>
+            </div>
+            ${engine.useShift ? `<p class="hint tiny">กำลังใช้ตัวปรับคีย์/ความเร็ว — คุณภาพเสียงลดลงเล็กน้อย ตั้งคีย์ 0 และความเร็วปกติเพื่อกลับเป็นเสียงเต็ม</p>` : ""}
+          </div>
+          <div class="norm-row" id="normRow">
+            <div class="lbl">🔊 ปรับความดังให้เท่ากันทุกเพลง <b id="normVal"></b><small id="normHint"></small></div>
+            <button class="switch sm ${engine.normOn ? "on" : ""}" id="normSwitch" aria-label="เปิด/ปิดปรับความดัง"></button>
+          </div>
+          ${b.bpm || b.key ? `<p class="hint" style="margin:12px 0 0">${b.bpm ? `จังหวะ ${b.bpm} BPM` : ""}${b.key ? ` · คีย์ ${esc(b.key)} ${esc(b.scale || "")}` : ""}</p>` : ""}
+          <p class="hint tiny" style="margin:10px 0 0"><span class="kbd">Space</span> เล่น/หยุด · <span class="kbd">K</span> คาราโอเกะ · <span class="kbd">←</span><span class="kbd">→</span> ±5 วิ · <span class="kbd">[</span><span class="kbd">]</span> คีย์ · <span class="kbd">-</span><span class="kbd">=</span> ความเร็ว · <span class="kbd">N</span> เพลงถัดไป · <span class="kbd">M</span> ไมค์</p>`;
+        $("#karaSwitch").onclick = () => setKara(!karaOn);
+        $("#normSwitch").onclick = () => { engine.setNorm(!engine.normOn); prefs.norm = engine.normOn; localStorage.setItem("kara.norm", engine.normOn ? "1" : "0"); applyYtVolume(); renderNormRow(); };
+        renderNormRow(); ensureLoudness();
+        const vr = $("#vocalRange");
+        if (vr) {
+          const setV = (v) => { engine.setVocal(v); prefs.vocal = v; vr.value = Math.round(v * 100); $("#vocalPct").textContent = `${Math.round(v * 100)}%`; markPreset(); };
+          vr.oninput = () => setV(vr.value / 100);
+          panel.querySelectorAll(".presets button").forEach((btn) => btn.onclick = () => setV(+btn.dataset.v));
+          const mr = $("#musicRange");
+          mr.oninput = () => { engine.setMusic(mr.value / 100); prefs.music = engine.music; $("#musicPct").textContent = `${mr.value}%`; };
+          const pr = $("#pitchRange");
+          const setP = (p) => { engine.setPitch(p); prefs.pitch = engine.pitch; pr.value = engine.pitch; $("#pitchVal").textContent = (engine.pitch > 0 ? "+" : "") + engine.pitch; refreshShiftNote(); };
+          pr.oninput = () => setP(+pr.value);
+          $("#pitchDown").onclick = () => setP(engine.pitch - 1);
+          $("#pitchUp").onclick = () => setP(engine.pitch + 1);
+          $("#pitchReset").onclick = () => setP(0);
+          const tr = $("#tempoRange");
+          const setT = (t) => { t = clamp(Math.round(t * 20) / 20, 0.7, 1.3); engine.setTempo(t); prefs.tempo = engine.tempo; tr.value = Math.round(t * 100); $("#tempoVal").textContent = `${Math.round(t * 100)}%`; applyVideoRate(); refreshShiftNote(); };
+          tr.oninput = () => setT(tr.value / 100);
+          $("#tempoDown").onclick = () => setT(engine.tempo - 0.05);
+          $("#tempoUp").onclick = () => setT(engine.tempo + 0.05);
+          $("#tempoReset").onclick = () => setT(1);
+          markPreset();
+        }
+        renderMicPanel();
+        renderLyricsPanel(); loadLyrics();
+      }
+    }
+    function refreshShiftNote() { clearTimeout(shiftNoteTimer); shiftNoteTimer = setTimeout(renderPanel, 700); }
+    function markPreset() { panel.querySelectorAll(".presets button").forEach((btn) => btn.classList.toggle("active", Math.abs(+btn.dataset.v - engine.vocal) < 0.01)); }
+
+    /* ---- lyrics ---- */
+    async function loadLyrics() {
+      if (!brief || brief.status !== "done" || lyricsSearched) return;
+      lyricsSearched = true;
+      try {
+        const d = await api.get(`/api/kara/lyrics/${brief.job_id}`);
+        if (!alive()) return;
+        lyrics = d.lyrics; lyricIdx = -2;
+      } catch (_) { lyrics = null; }
+      renderLyricsPanel(); applyLyricPos(); tickLyrics();
+    }
+    function applyLyricPos() {
+      const ov = $("#lyricOverlay"), below = $("#lyricBelow"), wrap = $("#playerWrap");
+      if (!ov) return;
+      if (prefs.lyricsPos === "below") { below.appendChild(ov); below.hidden = !(lyrics && prefs.lyricsOn && lyrics.lines && lyrics.lines.length); }
+      else { wrap.appendChild(ov); below.hidden = true; }
+      ov.classList.toggle("below", prefs.lyricsPos === "below");
+    }
+    function lyricTime() { return curTime() - (lyrics ? lyrics.offset || 0 : 0); }
+    function tickLyrics() {
+      const ov = $("#lyricOverlay"); if (!ov) return;
+      if (!lyrics || !prefs.lyricsOn || !lyrics.lines || !lyrics.lines.length) { ov.hidden = true; $("#lyricBelow").hidden = true; return; }
+      ov.hidden = false; if (prefs.lyricsPos === "below") $("#lyricBelow").hidden = false;
+      const t = lyricTime(); const L = lyrics.lines;
+      // Fade in 3 s before the first line and out 8 s after the last; nothing on screen in between songs' silence.
+      const PRE = 3, POST = 8;
+      const visible = t >= L[0].t - PRE && t <= L[L.length - 1].t + POST;
+      ov.classList.toggle("show", visible);
+      let i = -1;
+      for (let k = 0; k < L.length; k++) { if (L[k].t <= t) i = k; else break; }
+      if (i === lyricIdx) return;
+      lyricIdx = i;
+      const txt = (k) => (k >= 0 && k < L.length ? L[k].text : "");
+      $("#lyCur").textContent = i < 0 ? "♪ " + txt(0) : txt(i) || "♪";
+      $("#lyNext").textContent = i < 0 ? txt(1) : txt(i + 1);
+      $("#lyCur").classList.remove("pop"); void $("#lyCur").offsetWidth; $("#lyCur").classList.add("pop");
+    }
+    lyricTimer = setInterval(tickLyrics, 100);
+    async function saveLyrics(body) {
+      try {
+        const d = await api.post(`/api/kara/lyrics/${brief.job_id}`, body);
+        if (!alive()) return;
+        lyrics = d.lyrics; lyricIdx = -2; renderLyricsPanel(); tickLyrics();
+      } catch (e) { toast(`บันทึกเนื้อเพลงไม่ได้: ${esc(e.message)}`, "err"); }
+    }
+    function renderLyricsPanel() {
+      const lp = $("#lyricsPanel"); if (!lp) return;
+      if (!brief || brief.status !== "done") { lp.hidden = true; return; }
+      lp.hidden = false;
+      const has = !!(lyrics && ((lyrics.lines && lyrics.lines.length) || lyrics.plain));
+      const synced = !!(lyrics && lyrics.lines && lyrics.lines.length);
+      const off = lyrics ? (lyrics.offset || 0) : 0;
+      const src = lyrics ? (lyrics.source === "manual" ? "พิมพ์เอง" : lyrics.source === "youtube" ? "YouTube auto-caption (AI ฟังเอง อาจมีคำผิด)" : `LRCLIB · ${esc(lyrics.track)}${lyrics.artist ? " – " + esc(lyrics.artist) : ""}`) : "";
+      const al = lyrics && lyrics.align;
+      const alignNote = al ? (al.method === "captions" ? `จับจังหวะจาก caption ${al.anchors} จุด` : al.method === "envelope" ? `จับจังหวะจากรูปแบบเสียงร้อง (เลื่อน ${al.shift >= 0 ? "+" : ""}${al.shift} วิ)` : al.method === "captions-direct" ? "เวลาจาก caption" : "") + (al.snapped ? ` · ล็อกเข้าเสียงร้องจริง ${al.snapped}/${lyrics.lines.length} บรรทัด` : "") : "";
+      lp.innerHTML = `
+        <div class="toggle-row">
+          <div class="lbl">📝 เนื้อร้อง <small>${!lyricsSearched ? "กำลังค้นหาเนื้อเพลง…" : has ? (synced ? `พร้อมเวลา · ${src}${alignNote ? "<br>" + alignNote : ""}` : `ไม่มีเวลา (แสดงเป็นแผ่น) · ${src}`) : "ไม่พบเนื้อเพลงอัตโนมัติ — ค้นหาหรือวางเองได้"}</small></div>
+          <button class="switch sm ${prefs.lyricsOn && has ? "on" : ""}" id="lyricsSwitch" ${has ? "" : "disabled"} aria-label="แสดง/ซ่อนเนื้อร้อง"></button>
+        </div>
+        ${synced ? `<div class="ly-tools">
+          <span class="lbl-sm">ตำแหน่ง</span>
+          <div class="seg sm" id="lyPos"><button data-pos="over" class="${prefs.lyricsPos === "over" ? "active" : ""}">บนวิดีโอ</button><button data-pos="below" class="${prefs.lyricsPos === "below" ? "active" : ""}">ใต้วิดีโอ</button></div>
+          <span class="spacer"></span>
+          <span class="lbl-sm">จังหวะเนื้อร้อง</span>
+          <button class="act" id="lyEarly" title="เนื้อร้องขึ้นช้าไป → กดให้ขึ้นเร็วขึ้น">◀ เร็วขึ้น 0.5 วิ</button>
+          <b id="lyOff">${off >= 0 ? "+" : ""}${off.toFixed(1)} วิ</b>
+          <button class="act" id="lyLate" title="เนื้อร้องขึ้นเร็วไป → กดให้ขึ้นช้าลง">ช้าลง 0.5 วิ ▶</button>
+          ${lyrics.auto_offset != null ? `<button class="act mini" id="lyAuto" title="กลับไปใช้ค่าที่ระบบหาให้">รีเซ็ต</button>` : ""}
+          <span class="spacer"></span>
+          <button class="act" id="lyChange">🔍 เปลี่ยนเนื้อเพลง</button>
+          ${lyrics.source !== "youtube" ? `<button class="act" id="lyYt" title="ใช้ caption จาก YouTube แทน (จับเวลาตรงคลิป แต่เป็น AI ฟังเอง)">📺 ใช้ caption YouTube</button>` : ""}
+          <button class="act" id="lyManual">✏️ วางเอง</button>
+        </div>` : `<div class="ly-tools"><button class="act" id="lyChange">🔍 ค้นหาเนื้อเพลง</button><button class="act" id="lyYt">📺 ใช้ caption YouTube</button><button class="act" id="lyManual">✏️ วางเอง</button>${has ? `<button class="act" id="lyClear">ไม่ใช้เนื้อเพลง</button>` : ""}</div>`}
+        ${has && !synced ? `<pre class="ly-sheet">${esc(lyrics.plain)}</pre>` : ""}
+        <div id="lyTool" hidden></div>`;
+      const sw = $("#lyricsSwitch");
+      sw.onclick = () => { prefs.lyricsOn = !prefs.lyricsOn; localStorage.setItem("kara.lyrics", prefs.lyricsOn ? "1" : "0"); sw.classList.toggle("on", prefs.lyricsOn); lyricIdx = -2; tickLyrics(); };
+      lp.querySelectorAll("#lyPos button").forEach((b) => b.onclick = () => { prefs.lyricsPos = b.dataset.pos; localStorage.setItem("kara.lyricsPos", prefs.lyricsPos); lp.querySelectorAll("#lyPos button").forEach((x) => x.classList.toggle("active", x === b)); applyLyricPos(); });
+      applyLyricPos();
+      const nudge = (d) => saveLyrics({ offset: (lyrics.offset || 0) + d });
+      if ($("#lyEarly")) $("#lyEarly").onclick = () => nudge(-0.5);
+      if ($("#lyLate")) $("#lyLate").onclick = () => nudge(+0.5);
+      if ($("#lyAuto")) $("#lyAuto").onclick = () => saveLyrics({ offset: lyrics.auto_offset });
+      if ($("#lyClear")) $("#lyClear").onclick = () => saveLyrics({ clear: true });
+      $("#lyChange").onclick = () => openLyricSearch();
+      if ($("#lyYt")) $("#lyYt").onclick = async () => { toast("📺 กำลังดึง caption จาก YouTube…"); await saveLyrics({ youtube: true }); };
+      $("#lyManual").onclick = () => openLyricManual();
+    }
+    async function openLyricSearch(q) {
+      const box = $("#lyTool"); box.hidden = false;
+      box.innerHTML = `<form class="side-search" id="lyForm"><input id="lyQ" type="search" placeholder="ชื่อเพลง ศิลปิน" value="${esc(q || "")}" /><button type="submit">ค้นหา</button></form><div class="spinner"></div>`;
+      $("#lyForm").onsubmit = (e) => { e.preventDefault(); openLyricSearch($("#lyQ").value.trim()); };
+      try {
+        const d = await api.get(`/api/kara/lyrics/${brief.job_id}/search?q=${encodeURIComponent(q || "")}`);
+        if (!alive()) return;
+        if (!q) $("#lyQ").value = d.query || "";
+        const list = d.results.map((r) => `<button type="button" class="ly-cand ${r.synced ? "" : "unsynced"}" data-id="${r.id}"><b>${esc(r.track)}</b> – ${esc(r.artist)} <small>${r.album ? esc(r.album) + " · " : ""}${fmtDur(r.duration)} · ${r.synced ? "มีเวลา ✓" : "ไม่มีเวลา"}</small></button>`).join("");
+        box.querySelector(".spinner").outerHTML = list ? `<div class="ly-cands">${list}</div>` : `<p class="hint muted">ไม่พบใน LRCLIB ลองพิมพ์ชื่อเพลงสั้น ๆ หรือ “วางเอง”</p>`;
+        box.querySelectorAll(".ly-cand").forEach((b) => b.onclick = async () => { box.hidden = true; await saveLyrics({ lrclib_id: +b.dataset.id }); toast("📝 เปลี่ยนเนื้อเพลงแล้ว ระบบจับจังหวะให้ใหม่", "ok"); });
+      } catch (e) { box.innerHTML = `<p class="hint muted">${esc(e.message)}</p>`; }
+    }
+    function openLyricManual() {
+      const box = $("#lyTool"); box.hidden = false;
+      box.innerHTML = `<p class="hint tiny">วางเนื้อเพลงแบบ LRC (มี [00:12.30] หน้าบรรทัด จะได้เลื่อนตามเพลง) หรือข้อความธรรมดาก็ได้ (แสดงเป็นแผ่น)</p>
+        <textarea id="lyText" rows="8" placeholder="[00:06.26] ไม่รู้ว่าเธอเป็นใคร ไม่รู้ว่าฉันเป็นใคร&#10;[00:13.30] ...">${lyrics && lyrics.lines && lyrics.lines.length ? lyrics.lines.map((l) => { const t = Math.max(0, l.t + (lyrics.offset || 0)); return `[${String(Math.floor(t / 60)).padStart(2, "0")}:${(t % 60).toFixed(2).padStart(5, "0")}] ${l.text}`; }).join("\n") : (lyrics && lyrics.plain) || ""}</textarea>
+        <div class="ly-tools"><button class="act" id="lySave">💾 บันทึก</button><button class="act" id="lyCancel">ยกเลิก</button></div>`;
+      $("#lySave").onclick = async () => { const t = $("#lyText").value.trim(); if (!t) return; box.hidden = true; await saveLyrics({ lrc: t }); toast("💾 บันทึกเนื้อร้องที่แก้แล้ว (เก็บตามที่พิมพ์ ไม่จับจังหวะซ้ำ)", "ok"); };
+      $("#lyCancel").onclick = () => { box.hidden = true; };
+    }
+
+    /* ---- mic panel ---- */
+    function renderMicPanel() {
+      const mp = $("#micPanel"); mp.hidden = false;
+      mp.innerHTML = `
+        <div class="toggle-row">
+          <div class="lbl">🎙️ ไมโครโฟน <small>${mic.enabled ? "เปิดอยู่ — ร้องผ่านลำโพงได้เลย" : "ร้องผ่านเครื่อง พร้อมเอคโค่แบบคาราโอเกะ"}</small></div>
+          <button class="switch ${mic.enabled ? "on" : ""}" id="micSwitch" aria-label="เปิด/ปิดไมค์"></button>
+        </div>
+        <div class="controls" ${mic.enabled ? "" : "hidden"}>
+          <div class="row2">
+            <div class="ctl"><div class="lbl"><span>ระดับไมค์</span><span id="micVol">${Math.round(mic.volume * 100)}%</span></div><input type="range" id="micRange" min="0" max="100" value="${Math.round(mic.volume * 100)}" /></div>
+            <div class="ctl"><div class="lbl"><span>เอคโค่</span><span id="echoVal">${Math.round(mic.echo * 100)}%</span></div><input type="range" id="echoRange" min="0" max="100" value="${Math.round(mic.echo * 100)}" /></div>
+          </div>
+          <p class="hint tiny">💡 ถ้ามีเสียงหอน ให้ลดระดับไมค์ หรือหันไมค์ออกจากลำโพง — ใช้หูฟัง/ลำโพงแยกจะดีที่สุด</p>
+        </div>`;
+      $("#micSwitch").onclick = async () => {
+        if (mic.enabled) { mic.disable(); renderMicPanel(); return; }
+        try {
+          if (!engine.ctx) engine.ctx = new (window.AudioContext || window.webkitAudioContext)();
+          if (engine.ctx.state === "suspended") await engine.ctx.resume();
+          await mic.enable(engine.ctx); toast("🎙️ เปิดไมค์แล้ว ลองพูดดูสิ", "ok");
+        } catch (e) { toast(`เปิดไมค์ไม่ได้: ${esc(e.message)}<br><small>ตรวจสอบว่าอนุญาตให้ใช้ไมโครโฟนแล้ว</small>`, "err"); }
+        renderMicPanel();
+      };
+      const mr = $("#micRange"); if (mr) mr.oninput = () => { mic.setVolume(mr.value / 100); $("#micVol").textContent = `${mr.value}%`; };
+      const er = $("#echoRange"); if (er) er.oninput = () => { mic.setEcho(er.value / 100); $("#echoVal").textContent = `${er.value}%`; };
+    }
+
+    async function prepare() {
+      const btn = $("#prepBtn"); btn.disabled = true; btn.textContent = "กำลังส่งคำสั่ง…";
+      try {
+        const job = await jobs.prepare(card);
+        brief = job; renderPanel();
+        if (job.status === "done") onDone();
+      } catch (e) { toast(`เริ่มไม่ได้: ${esc(e.message)}`, "err"); renderPanel(); }
+    }
+
+    async function onDone() {
+      renderPanel();
+      try {
+        await engine.load(brief.vocals_url, brief.music_url);
+        if (!alive()) { engine.destroy(); return; }
+        if (audioOnly) { $("#transport").hidden = false; updateDur(); }
+        renderPanel();
+        if (!karaOn) { await setKara(true); toast("🎤 เปิดโหมดคาราโอเกะแล้ว ร้องได้เลย!", "ok"); }
+        if (mic.wasOn) { mic.wasOn = false; const s = $("#micSwitch"); if (s) s.click(); }
+      } catch (e) { toast(`โหลดเสียงไม่ได้: ${esc(e.message)}`, "err"); }
+    }
+
+    offJobs = jobs.on((b) => {
+      if (b.video_id !== vid) return;
+      const wasDone = brief && brief.status === "done";
+      brief = b;
+      if (b.title) { $("#wTitle").textContent = b.title; card.title = b.title; }
+      if (b.status === "done" && !wasDone) onDone(); else renderPanel();
+    });
+
+    onKey = (e) => {
+      if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+      if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+      else if (e.key === "k" || e.key === "K") { if (engine.buffers) setKara(!karaOn); }
+      else if (e.key === "n" || e.key === "N") playNext(false);
+      else if (e.key === "m" || e.key === "M") { const s = $("#micSwitch"); if (s) s.click(); }
+      else if (e.key === "[" || e.key === "]") { const b = $(e.key === "[" ? "#pitchDown" : "#pitchUp"); if (b) b.click(); }
+      else if (e.key === "-" || e.key === "=" || e.key === "+") { const b = $(e.key === "-" ? "#tempoDown" : "#tempoUp"); if (b) b.click(); }
+      else if (e.key === "ArrowLeft" || e.key === "ArrowRight") seekTo(curTime() + (e.key === "ArrowLeft" ? -5 : 5));
+    };
+    document.addEventListener("keydown", onKey);
+
+    if (!brief) { try { brief = (await api.get(`/api/kara/lookup/${vid}`)).job; if (brief) jobs.set(brief); } catch (_) {} }
+    if (!alive()) return;
+    renderPanel();
+    if (brief && brief.status === "done") onDone();
+
+    const side = $("#sideList");
+    function fillSide(list, title) {
+      $("#sideTitle").textContent = title;
+      side.innerHTML = "";
+      if (!list.length) { side.innerHTML = `<p class="hint muted">ไม่พบเพลง ลองคำค้นอื่นดูนะ</p>`; return; }
+      list.slice(0, 20).forEach((c) => side.appendChild(makeCard(c, true)));
+    }
+    $("#sideSearch").onsubmit = async (e) => {
+      e.preventDefault();
+      const q = $("#sideQ").value.trim(); if (!q) return;
+      side.innerHTML = '<div class="spinner"></div>';
+      try {
+        const data = await api.get(`/api/kara/search?q=${encodeURIComponent(q)}`);
+        if (!alive()) return;
+        maxDuration = data.max_duration_sec || maxDuration;
+        fillSide(data.results.filter((c) => c.video_id !== vid), `ผลค้นหา “${q}”`);
+      } catch (err) { side.innerHTML = `<p class="hint muted">${esc(err.message)}</p>`; }
+    };
+    let rel = lastResults.filter((c) => c.video_id !== vid);
+    if (!rel.length && title0) {
+      try { rel = (await api.get(`/api/kara/search?q=${encodeURIComponent(title0.replace(/[\[\(].*?[\]\)]/g, "").slice(0, 60))}`)).results.filter((c) => c.video_id !== vid); } catch (_) {}
+    }
+    if (!alive()) return;
+    fillSide(rel, "เพลงที่เกี่ยวข้อง");
+  }
+
+  /* ------------------------------------------------------------- router */
+  function route() {
+    const h = location.hash || "#/";
+    navToken++;
+    view.classList.remove("watch-page");
+    if (!h.startsWith("#/watch/")) autoplayNext = false;
+    if (pageCleanup) { pageCleanup(); pageCleanup = null; }
+    let m;
+    if ((m = /^#\/watch\/([A-Za-z0-9_-]{11})/.exec(h))) return renderWatch(m[1]);
+    if ((m = /^#\/search\?q=(.*)$/.exec(h))) return renderSearch(decodeURIComponent(m[1]));
+    if (h.startsWith("#/library")) return renderLibrary();
+    if (h.startsWith("#/queue")) return renderQueuePage();
+    $("#searchInput").value = "";
+    return renderHome();
+  }
+  window.addEventListener("hashchange", route);
+  document.querySelector('.navbtn[data-nav="library"]').addEventListener("click", (e) => {
+    if (location.hash.startsWith("#/watch/") && window.__kara && window.__kara.toggleLib) { e.preventDefault(); window.__kara.toggleLib(); }
+  });
+  $("#searchForm").onsubmit = (e) => {
+    e.preventDefault();
+    const q = $("#searchInput").value.trim();
+    if (q) location.hash = `#/search?q=${encodeURIComponent(q)}`;
+  };
+
+  queue.load(); playlists.load(); updateQueueBadge();
+  jobs.loadLibrary().catch(() => {}).finally(() => {
+    route();
+    // Songs waiting in the queue must end up ready: re-submit any whose job is missing or failed.
+    queue.items.forEach((c) => {
+      const b = jobs.get(c.video_id);
+      if (!b || b.status === "error") jobs.prepare(c).catch(() => {});
+    });
+  });
+})();

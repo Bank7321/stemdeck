@@ -415,10 +415,17 @@ def download(job: Job, url: str, job_dir: Path) -> Path:
 
     meta = _with_retries(job, _probe, what="metadata probe")
     duration = meta.get("duration") or 0
+    if meta.get("is_live") or meta.get("live_status") in ("is_live", "is_upcoming") or not duration:
+        exc = RuntimeError("Live stream or unknown duration -- cannot process")
+        # Surfaced as error_detail by the failure quarantine (it reads exc.tail).
+        exc.tail = ["คลิปนี้เป็น Live หรือไม่ทราบความยาว — เลือกคลิปเพลงที่จบแล้ว"]  # type: ignore[attr-defined]
+        raise exc
     max_duration = get_max_duration_sec()
     if duration > max_duration:
         mins = max_duration // 60
-        raise RuntimeError(f"Video is {int(duration // 60)} min -- limit is {mins} min")
+        exc = RuntimeError(f"Video is {int(duration // 60)} min -- limit is {mins} min")
+        exc.tail = [f"คลิปยาว {int(duration // 60)} นาที เกินกำหนด {mins} นาที"]  # type: ignore[attr-defined]
+        raise exc
 
     def hook(d: dict) -> None:
         # yt-dlp calls this on each chunk; raising here aborts the download.

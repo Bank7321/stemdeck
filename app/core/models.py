@@ -82,6 +82,9 @@ class Job:
     # app/pipeline/vocal_split.py) and is recorded in stems/vocal_split_error.txt,
     # not job.error_detail, since the job itself did not fail.
     vocal_split: Literal["none", "running", "done", "error"] = "none"
+    # KARA: submitted from the karaoke UI (selected_stems=["vocals"] so
+    # original.wav is the instrumental). Skips the beat grid stage.
+    karaoke: bool = False
     # Set by POST /api/jobs/{id}/cancel; consumed by pipeline stages.
     # Not surfaced via to_state() -- it's internal control state.
     cancel_requested: bool = False
@@ -133,6 +136,7 @@ class Job:
             "gpu_fallback": self.gpu_fallback,
             "stage_timings": self.stage_timings,
             "vocal_split": self.vocal_split,
+            "karaoke": self.karaoke,
             "created_at": self.created_at,
         }
 

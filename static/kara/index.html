@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>KARA — ร้องคาราโอเกะจาก YouTube</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/kara/kara.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/" id="brand" aria-label="KARA หน้าแรก">
+      <span class="brand-mic">🎤</span><span class="brand-name">KARA</span>
+    </a>
+    <form class="search" id="searchForm" role="search" autocomplete="off">
+      <input id="searchInput" type="search" placeholder="ค้นหาเพลงที่อยากร้อง เช่น ชื่อเพลง หรือ ศิลปิน" aria-label="ค้นหาเพลง" />
+      <button type="submit" aria-label="ค้นหา">
+        <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M15.5 14h-.8l-.3-.3A6.5 6.5 0 1 0 9.5 16c1.6 0 3.1-.6 4.2-1.6l.3.3v.8l5 5 1.5-1.5-5-5zm-6 0a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9z"/></svg>
+      </button>
+    </form>
+    <nav class="topnav">
+      <a href="#/" class="navbtn" data-nav="home">หน้าแรก</a>
+      <a href="#/queue" class="navbtn" data-nav="queue">📋 คิว <span class="badge" id="queueBadge" hidden></span></a>
+      <a href="#/library" class="navbtn" data-nav="library">คลังเพลง <span class="badge" id="libBadge" hidden></span></a>
+    </nav>
+  </header>
+
+  <main id="view" class="view"></main>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <!-- Templates -->
+  <template id="tplCard">
+    <a class="card" href="#">
+      <div class="thumb"><img loading="lazy" alt="" /><span class="dur"></span><span class="ready" hidden>🎤 พร้อมร้อง</span><span class="busy" hidden>⏳ กำลังเตรียม</span><button class="qadd" type="button" title="เพิ่มเข้าคิว">+</button></div>
+      <div class="meta"><div class="title"></div><div class="sub"></div></div>
+    </a>
+  </template>
+
+  <script src="/kara/kara.js" defer></script>
+</body>
+</html>

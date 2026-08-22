@@ -179,13 +179,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # Start (or simply import something new, which lifts the pause).
     resumed = take_pending_resume()
     if resumed:
-        jobqueue.pause()
+        # KARA: resume automatically. StemDeck pauses here and waits for a Start
+        # click in its own UI, which the karaoke UI does not have.
         for job_id in resumed:
-            jobqueue.enqueue(job_id, autostart=False)
-        _log.info(
-            "restored %d interrupted job(s) from the previous session; queue is paused",
-            len(resumed),
-        )
+            jobqueue.enqueue(job_id, autostart=True)
+        _log.info("restored %d interrupted job(s) from the previous session; resuming", len(resumed))
     if os.environ.get("STEMDECK_DESKTOP") == "1":
         parent_pid = os.environ.get("STEMDECK_PARENT_PID")
         if parent_pid:
@@ -242,12 +240,14 @@ def index(request: Request) -> FileResponse:
     bare path while the mount still serves every other asset."""
     ui = request.query_params.get("ui")
     if ui == "mobile":
-        mobile = True
-    elif ui == "desktop":
-        mobile = False
+        page = "mobile/index.html"
+    elif ui in ("desktop", "studio"):
+        page = "index.html"
+    elif _is_mobile_ua(request.headers.get("user-agent", "")):
+        page = "mobile/index.html"
     else:
-        mobile = _is_mobile_ua(request.headers.get("user-agent", ""))
-    page = "mobile/index.html" if mobile else "index.html"
+        # KARA: the karaoke UI is the default; the StemDeck studio stays at ?ui=studio.
+        page = "kara/index.html"
     return FileResponse(STATIC_DIR / page)
 
 
@@ -741,7 +741,8 @@ def download_logs_zip() -> StreamingResponse:
 #   style/font   -> the Google Fonts <link>
 _CSP = (
     "default-src 'self'; "
-    "script-src 'self'; "
+    "script-src 'self' https://www.youtube.com https://s.ytimg.com; "
+    "frame-src https://www.youtube.com https://www.youtube-nocookie.com; "
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
     "font-src 'self' https://fonts.gstatic.com data:; "
     "img-src 'self' data: blob: https:; "
