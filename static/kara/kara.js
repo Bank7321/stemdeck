@@ -705,7 +705,7 @@
     let player = null, playerOk = false, audioOnly = false, karaOn = false, syncTimer = null, uiTimer = null;
     let seeking = false, ended = false, shiftNoteTimer = null;
     let lyrics = null, lyricsSearched = false, lyricIdx = -2, lyricTimer = null;
-    window.__kara = { engine, mic, queue, get player() { return player; }, get karaOn() { return karaOn; }, get audioOnly() { return audioOnly; } };
+    window.__kara = { engine, mic, queue, get player() { return player; }, get karaOn() { return karaOn; }, get audioOnly() { return audioOnly; }, get theater() { return document.body.classList.contains("theater"); } };
     let offJobs = () => {}, onKey = null;
     pageCleanup = () => {
       watchToken++; // invalidates this page's pending awaits
@@ -714,9 +714,28 @@
       document.removeEventListener("kara:queue", drawQueue);
       ["kara:playlists", "kara:library", "kara:queue"].forEach((ev) => document.removeEventListener(ev, onLibEvt));
       delete window.__kara.toggleLib;
+      clearTimeout(idleTimer); setTheater(false);
+      ["mousemove", "mousedown", "wheel", "keydown", "touchstart"].forEach((ev) => document.removeEventListener(ev, onActivity));
       if (mic.enabled) { mic.disable(); mic.wasOn = true; }
       engine.destroy(); try { player && player.destroy(); } catch (_) {}
     };
+
+    /* ---- theater mode: no mouse activity while playing -> video + lyrics fill the window ---- */
+    const IDLE_MS = 5000;
+    let idleTimer = null, theater = false;
+    function setTheater(on) {
+      if (document.body.classList.contains("theater") === on) return;
+      theater = on;
+      document.body.classList.toggle("theater", on);
+      if (on) window.dispatchEvent(new Event("resize"));
+    }
+    function armIdle() {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => { if (isPlaying() && document.activeElement?.tagName !== "INPUT" && document.activeElement?.tagName !== "TEXTAREA") setTheater(true); else armIdle(); }, IDLE_MS);
+    }
+    const onActivity = () => { setTheater(false); armIdle(); };
+    ["mousemove", "mousedown", "wheel", "keydown", "touchstart"].forEach((ev) => document.addEventListener(ev, onActivity, { passive: true }));
+    armIdle();
 
     /* ---- library column (opened from the nav while a song plays) ---- */
     let libOpen = localStorage.getItem("kara.libcol") === "1";
