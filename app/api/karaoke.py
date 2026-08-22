@@ -218,8 +218,26 @@ async def prepare(body: PrepareBody) -> dict:
             detail=f"คลิปยาว {int(body.duration // 60)} นาที เกินกำหนด {max_sec // 60} นาที — เลือกคลิปเพลงเดี่ยวแทน",
         )
 
+    # License gate (the only paid action is making a karaoke track).
+    from app.core import license as lic
+
+    allowed, lstat = await asyncio.to_thread(lic.can_process)
+    if not allowed:
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "code": "license_required",
+                "message": "ทดลองใช้ครบ %d เพลงแล้ว — ใส่ไลเซนส์คีย์เพื่อทำคาราโอเกะต่อ" % lstat["trial"]["limit"]
+                if not lstat.get("key")
+                else (lstat.get("message") or "ไลเซนส์ไม่พร้อมใช้งาน"),
+                "license": lstat,
+            },
+        )
+
     job = Job(id=uuid.uuid4().hex[:12], selected_stems=["vocals"], source_url=_watch_url(vid))
     job.karaoke = True
+    if not lstat["licensed"]:
+        await asyncio.to_thread(lic.consume_trial_song)
     # Seed title/thumbnail from the search card so the library shows something
     # before the download stage fills in the real metadata.
     if body.title:

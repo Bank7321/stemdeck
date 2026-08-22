@@ -6,6 +6,7 @@ from app.api.config import router as config_router
 from app.api.events import router as events_router
 from app.api.jobs import router as jobs_router
 from app.api.karaoke import router as kara_router
+from app.api.license import router as license_router
 from app.api.lyrics import router as lyrics_router
 from app.api.playlist import router as playlist_router
 from app.api.qr import router as qr_router
@@ -22,3 +23,4 @@ router.include_router(queue_router, prefix="/queue", tags=["queue"])
 router.include_router(playlist_router, prefix="/playlist", tags=["playlist"])
 router.include_router(kara_router, prefix="/kara", tags=["kara"])
 router.include_router(lyrics_router, prefix="/kara", tags=["kara-lyrics"])
+router.include_router(license_router, prefix="/kara/license", tags=["kara-license"])

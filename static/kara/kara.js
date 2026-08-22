@@ -25,7 +25,12 @@
     },
     async post(path, body) {
       const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
+      if (!r.ok) {
+        const d = (await r.json().catch(() => ({}))).detail;
+        const err = new Error(typeof d === "string" ? d : (d && d.message) || `HTTP ${r.status}`);
+        err.status = r.status; err.detail = d;
+        throw err;
+      }
       return r.json();
     },
   };
@@ -130,9 +135,16 @@
       return items;
     },
     async prepare(card) {
-      const { job } = await api.post("/api/kara/prepare", { video_id: card.video_id, title: card.title, thumbnail: card.thumbnail, duration: card.duration || null });
-      this.set(job);
-      return job;
+      let res;
+      try {
+        res = await api.post("/api/kara/prepare", { video_id: card.video_id, title: card.title, thumbnail: card.thumbnail, duration: card.duration || null });
+      } catch (e) {
+        if (e.status === 402) { licenseState = e.detail && e.detail.license || licenseState; drawLicNav(); licenseProblemToast(e.detail); }
+        throw e;
+      }
+      this.set(res.job);
+      refreshLicense();  // trial counter may have moved
+      return res.job;
     },
   };
 
@@ -1237,6 +1249,75 @@
     fillSide(rel, "เพลงที่เกี่ยวข้อง");
   }
 
+  /* ------------------------------------------------------------ license */
+  let licenseState = null;
+  async function refreshLicense(force = false) {
+    try { licenseState = await (force ? api.post("/api/kara/license/refresh", {}) : api.get("/api/kara/license")); } catch (_) { licenseState = null; }
+    drawLicNav();
+    return licenseState;
+  }
+  function drawLicNav() {
+    const t = $("#licNavText"); if (!t) return;
+    const s = licenseState;
+    if (!s) { t.textContent = "ไลเซนส์"; return; }
+    if (s.licensed) t.textContent = s.plan === "life" ? "Lifetime" : `ถึง ${(s.expires_at || "").slice(0, 10)}`;
+    else if (s.key) t.textContent = "ไลเซนส์มีปัญหา";
+    else t.textContent = `ทดลองใช้ เหลือ ${s.trial.left}/${s.trial.limit} เพลง`;
+    $("#licNav").classList.toggle("warn", !s.licensed);
+  }
+  function licenseProblemToast(detail) {
+    const msg = (detail && detail.message) || "ต้องมีไลเซนส์เพื่อทำคาราโอเกะ";
+    toast(`🔑 ${esc(msg)}<br><small>กดเพื่อไปหน้าไลเซนส์</small>`, "err", () => (location.hash = "#/license"));
+  }
+  async function renderLicensePage() {
+    setNav("license"); spinner();
+    const s = await refreshLicense(true);
+    const draw = (st, busy = "") => {
+      const lic = st || {};
+      const statusLine = !st ? "ติดต่อ backend ไม่ได้"
+        : lic.licensed ? `✅ ใช้งานได้ — แพลน <b>${esc(lic.plan_label)}</b>${lic.expires_at ? ` · หมดอายุ ${esc(lic.expires_at.slice(0, 10))}` : " · ไม่มีวันหมดอายุ"}${lic.reason === "grace" ? " · <span class='warn'>ออฟไลน์อยู่ จะตรวจสอบอีกครั้งเมื่อต่อเน็ต</span>" : ""}`
+        : lic.key ? `⚠️ คีย์ <b>${esc(lic.key_masked)}</b> ใช้งานไม่ได้: ${esc(lic.message || lic.reason || "")}`
+        : `🎁 โหมดทดลองใช้ — ทำคาราโอเกะได้อีก <b>${lic.trial ? lic.trial.left : 0}</b> จาก ${lic.trial ? lic.trial.limit : 0} เพลง`;
+      view.innerHTML = `
+        <div class="lic">
+          <div class="card-lic">
+            <h2>🔑 ไลเซนส์</h2>
+            <p class="status">${statusLine}</p>
+            ${lic.licensed || (lic.key && lic.reason !== "moved") ? "" : ""}
+            <div class="lic-form">
+              <label>ไลเซนส์คีย์ (ได้รับทางอีเมลหลังชำระเงิน)</label>
+              <div class="row"><input id="licKey" placeholder="KARA-XXXX-XXXX-XXXX-XXXX" value="${esc(lic.key || "")}" autocomplete="off" spellcheck="false" /><button class="bigbtn slim" id="licActivate">${lic.key ? (lic.reason === "moved" ? "ย้ายกลับมาเครื่องนี้" : "ยืนยันคีย์อีกครั้ง") : "เปิดใช้งาน"}</button></div>
+              <p class="hint tiny" id="licMsg">${esc(busy)}</p>
+            </div>
+            <div class="lic-meta">
+              <div><span>เครื่องนี้</span><b>${esc(lic.machine_name || "")}</b></div>
+              ${lic.transfers_left != null ? `<div><span>ย้ายเครื่องได้อีก</span><b>${lic.transfers_left} ครั้ง / 30 วัน</b></div>` : ""}
+              <div><span>เซิร์ฟเวอร์</span><b>${esc((lic.server || "").replace(/^https?:\/\//, ""))}</b></div>
+            </div>
+            <p class="hint">1 คีย์ใช้ได้ 1 เครื่องในเวลาเดียวกัน — ใส่คีย์ที่เครื่องใหม่ได้เลย เครื่องเก่าจะหยุดใช้งานเอง (กลับมาใช้เครื่องเก่าก็กด "ย้ายกลับมาเครื่องนี้")</p>
+            <div class="lic-actions">
+              <button class="act" id="licRefresh">🔄 ตรวจสอบสถานะ</button>
+              ${lic.key ? `<button class="act danger" id="licRelease">ปลดคีย์ออกจากเครื่องนี้</button>` : ""}
+            </div>
+          </div>
+        </div>`;
+      $("#licActivate").onclick = async () => {
+        const key = $("#licKey").value.trim(); if (!key) return;
+        $("#licMsg").textContent = "กำลังตรวจสอบ…"; $("#licActivate").disabled = true;
+        try {
+          const r = await api.post("/api/kara/license/activate", { key });
+          licenseState = r; drawLicNav();
+          if (r.licensed) { toast("✅ เปิดใช้งานไลเซนส์แล้ว", "ok"); draw(r); }
+          else draw(r, r.error || "");
+        } catch (e) { draw(licenseState, e.message); }
+      };
+      $("#licRefresh").onclick = async () => { draw(await refreshLicense(true), "ตรวจสอบแล้ว"); };
+      const rel = $("#licRelease");
+      if (rel) rel.onclick = async () => { if (!confirm("ปลดคีย์ออกจากเครื่องนี้? (ใส่ใหม่ได้ทุกเมื่อ)")) return; try { licenseState = await api.post("/api/kara/license/release", {}); } catch (_) {} drawLicNav(); draw(licenseState); };
+    };
+    draw(s);
+  }
+
   /* ------------------------------------------------------------- router */
   function route() {
     const h = location.hash || "#/";
@@ -1249,6 +1330,7 @@
     if ((m = /^#\/search\?q=(.*)$/.exec(h))) return renderSearch(decodeURIComponent(m[1]));
     if (h.startsWith("#/library")) return renderLibrary();
     if (h.startsWith("#/queue")) return renderQueuePage();
+    if (h.startsWith("#/license")) return renderLicensePage();
     $("#searchInput").value = "";
     return renderHome();
   }
@@ -1262,7 +1344,7 @@
     if (q) location.hash = `#/search?q=${encodeURIComponent(q)}`;
   };
 
-  queue.load(); playlists.load(); updateQueueBadge();
+  queue.load(); playlists.load(); updateQueueBadge(); refreshLicense();
   jobs.loadLibrary().catch(() => {}).finally(() => {
     route();
     // Songs waiting in the queue must end up ready: re-submit any whose job is missing or failed.
