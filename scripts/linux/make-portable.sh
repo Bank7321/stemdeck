@@ -44,7 +44,7 @@ ARCHIVE_PATH="${REPO_ROOT}/${OUTPUT_ROOT}/${PACKAGE_NAME}.tar.gz"
 CHECKSUM_PATH="${ARCHIVE_PATH}.sha256"
 PYTHON_DIR="${STAGE}/python"
 BACKEND_DIR="${STAGE}/backend"
-TARGET_BIN="${REPO_ROOT}/desktop/src-tauri/target/release/stemdeck"
+TARGET_BIN="${REPO_ROOT}/desktop/src-tauri/target/release/kara"
 
 if [[ "$(uname -s)" != "Linux" ]]; then
   echo "ERROR: this packaging script must run on Linux." >&2
