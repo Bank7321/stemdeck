@@ -327,7 +327,7 @@ fn main() {
             mark_store_migration_done,
         ])
         .build(tauri::generate_context!())
-        .expect("failed to build StemDeck desktop app")
+        .expect("failed to build KARA desktop app")
         .run(|app_handle, event| match event {
             tauri::RunEvent::WindowEvent {
                 event: tauri::WindowEvent::CloseRequested { .. },
@@ -341,7 +341,7 @@ fn main() {
         });
 }
 
-/// Returns ~/Documents/StemDeck/ WITHOUT creating it. The Documents
+/// Returns ~/Documents/KARA/ WITHOUT creating it. The Documents
 /// *default* for the jobs folder (documents_dir_for_jobs below) and the
 /// source of a pre-#403 user-data.json for one-time migration
 /// (documents_store_path) -- chosen so the library is visible in
@@ -352,12 +352,12 @@ fn main() {
 /// compute the *default* jobs path, even when the user has relocated their
 /// library elsewhere via Settings and this default will never be used. Prior
 /// to the fix for #403 (part 2) this always recreated an empty
-/// ~/Documents/StemDeck/jobs, since the backend's own ensure_runtime_dirs
+/// ~/Documents/KARA/jobs, since the backend's own ensure_runtime_dirs
 /// (app/core/config.py) already mkdirs whichever JOBS_DIR actually wins that
 /// precedence -- this path only needs to exist when it is the one in use.
 fn documents_stemdeck_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let documents = app.path().document_dir().map_err(|e| e.to_string())?;
-    Ok(documents.join("StemDeck"))
+    Ok(documents.join("KARA"))
 }
 
 /// The stems/jobs folder as it exists right now: the backend's own
@@ -390,7 +390,7 @@ fn current_jobs_dir(app: &tauri::AppHandle) -> PathBuf {
 /// (app/core/stems_location.py) already moves every entry it finds inside
 /// the jobs folder one by one, so a plain file sitting there (same as
 /// registry.json) needs no special-casing on that side. Before #403 this
-/// lived at the jobs folder's *parent* (~/Documents/StemDeck/user-data.json),
+/// lived at the jobs folder's *parent* (~/Documents/KARA/user-data.json),
 /// which relocation never touched -- a stems move would "forget" favorites,
 /// folder layout, and per-job mixer state even though the audio moved fine.
 ///
@@ -430,7 +430,7 @@ fn directory_has_entries(path: &Path) -> bool {
 ///
 /// Two candidates, resolved in this order:
 ///
-/// 1. ~/Documents/StemDeck/jobs, if it already has anything in it. Every
+/// 1. ~/Documents/KARA/jobs, if it already has anything in it. Every
 ///    install before this default existed used this path, so an existing
 ///    user's real library lives there without any explicit `jobs_dir` in
 ///    settings.json to record it -- it was simply "the default." Checking
@@ -478,7 +478,7 @@ async fn pick_stems_folder(app: tauri::AppHandle) -> Result<Option<String>, Stri
     let (tx, rx) = std::sync::mpsc::channel();
     app.dialog()
         .file()
-        .set_title("Choose where StemDeck stores extracted stems")
+        .set_title("Choose where KARA stores extracted stems")
         .pick_folder(move |path| {
             let _ = tx.send(path);
         });
@@ -505,7 +505,7 @@ fn store_set(app: tauri::AppHandle, key: String, value: serde_json::Value) -> Re
 
 /// Clear the persistent user-data store entirely (Settings -> General ->
 /// "Reset app data"). Complements the backend's own job-data wipe (POST
-/// /api/reset) -- together they fully clear a user's local StemDeck state,
+/// /api/reset) -- together they fully clear a user's local KARA state,
 /// including the per-job mixer-state keys (stemdeck:mix:<job_id>) that have
 /// no fixed enumeration to clear individually.
 #[tauri::command]
@@ -791,7 +791,7 @@ struct ModelWarmupStatus {
     vocal_split_ready: bool,
 }
 
-/// Eagerly downloads/caches the ML models StemDeck uses (Demucs, beat-this,
+/// Eagerly downloads/caches the ML models KARA uses (Demucs, beat-this,
 /// and the on-demand lead/backing vocal-split karaoke model, #275) via
 /// `app/pipeline/warmup.py`, so a user's first real job doesn't pay for any
 /// of them mid-pipeline. Best-effort per model: a single model failing to
@@ -871,7 +871,7 @@ fn start_backend(
     state: tauri::State<BackendState>,
 ) -> Result<BackendStarted, String> {
     // Always bind all interfaces; whether other devices are actually served is
-    // controlled live by the backend's network gate (Settings → "Make StemDeck
+    // controlled live by the backend's network gate (Settings → "Make KARA
     // available on your network"), which defaults off and always allows
     // loopback. The WebView itself connects via 127.0.0.1 regardless.
     let bind_host = "0.0.0.0";
@@ -893,7 +893,7 @@ fn start_backend(
         let backend_dir = backend_dir(&root)?;
         let data_dir = local_data_dir()?;
         let python = python_path(&root).filter(|p| p.is_file()).ok_or_else(|| {
-            "Python runtime not found. Expected python/ or .venv/ under StemDeck.".to_string()
+            "Python runtime not found. Expected python/ or .venv/ under KARA.".to_string()
         })?;
         patch_pyvenv_cfg(&python);
         let (port, port_guard) = reserve_port(configured_port())?;
@@ -941,7 +941,7 @@ fn start_backend(
             cmd.env("PYTHONHOME", pythonhome);
         }
 
-        // Jobs (stem audio files) live in ~/Documents/StemDeck/jobs/ so the user's
+        // Jobs (stem audio files) live in ~/Documents/KARA/jobs/ so the user's
         // library is visible in Finder, backed up by iCloud, and survives app reinstalls.
         let jobs_dir = documents_dir_for_jobs(&app_handle);
 
@@ -1029,7 +1029,7 @@ fn build_target() -> BuildTarget {
 }
 
 /// Best-effort primary LAN IPv4, shown in Settings so the user knows the address
-/// to open StemDeck from another device. Uses the "connect a UDP socket" trick:
+/// to open KARA from another device. Uses the "connect a UDP socket" trick:
 /// no packets are sent — connect() just makes the OS pick the source IP for the
 /// default route. Returns None when offline / no route.
 #[tauri::command]
@@ -1163,7 +1163,7 @@ fn is_cpu_only_package(root: &Path) -> bool {
 }
 
 /// The `portable.txt` marker is trusted ONLY in the app root: it ships next to
-/// StemDeck.exe inside the Windows portable zip (scripts/windows/make-portable.ps1),
+/// KARA.exe inside the Windows portable zip (scripts/windows/make-portable.ps1),
 /// mirroring the `cpu-only` marker's root-only-trust pattern above. Shipped
 /// unconditionally in both the CPU and NVIDIA Windows builds, so a fresh
 /// extract is portable with zero user action. Never present on macOS/Linux.
@@ -1610,7 +1610,7 @@ fn classify_cuda_install_error(stderr: &str) -> String {
     }
     if lower.contains("access is denied") || lower.contains("permissionerror") {
         return "CUDA install failed: permission denied — antivirus software may be blocking \
-                the install. Try adding StemDeck to your AV exclusions and click Retry."
+                the install. Try adding KARA to your AV exclusions and click Retry."
             .to_string();
     }
     if lower.contains("could not connect") || lower.contains("connection timed out") {
@@ -2056,16 +2056,16 @@ fn stop_backend(state: &BackendState) {
     });
 }
 
-/// Returns the persistent user data directory for StemDeck.
-/// On Windows: %LocalAppData%\StemDeck
-/// On macOS: ~/Library/Application Support/StemDeck
+/// Returns the persistent user data directory for KARA.
+/// On Windows: %LocalAppData%\KARA
+/// On macOS: ~/Library/Application Support/KARA
 /// On Linux: $XDG_DATA_HOME/stemdeck  or  ~/.local/share/stemdeck
 /// Can be overridden by STEMDECK_DATA_DIR for development.
 fn local_data_dir() -> Result<PathBuf, String> {
     if let Ok(path) = env::var("STEMDECK_DATA_DIR") {
         return Ok(PathBuf::from(path));
     }
-    // Windows portable zip: redirect into data/ next to StemDeck.exe instead of
+    // Windows portable zip: redirect into data/ next to KARA.exe instead of
     // %LocalAppData% (#399). No-ops on macOS/Linux, where the marker never ships.
     if let Ok(root) = app_root() {
         if is_portable_package(&root) {
@@ -2076,7 +2076,7 @@ fn local_data_dir() -> Result<PathBuf, String> {
     {
         let base = env::var("LOCALAPPDATA")
             .map_err(|_| "LOCALAPPDATA environment variable not set".to_string())?;
-        Ok(PathBuf::from(base).join("StemDeck"))
+        Ok(PathBuf::from(base).join("KARA"))
     }
     #[cfg(target_os = "macos")]
     {
@@ -2084,7 +2084,7 @@ fn local_data_dir() -> Result<PathBuf, String> {
         Ok(PathBuf::from(home)
             .join("Library")
             .join("Application Support")
-            .join("StemDeck"))
+            .join("KARA"))
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -2278,7 +2278,7 @@ fn runtime_archive_path(data_dir: &Path, manifest: &RuntimeManifest) -> PathBuf 
         .clone()
         .or_else(|| manifest.runtime_url.rsplit('/').next().map(str::to_string))
         .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| format!("StemDeck-runtime-macOS-{}.tar.zst", manifest.arch));
+        .unwrap_or_else(|| format!("KARA-runtime-macOS-{}.tar.zst", manifest.arch));
     data_dir.join("downloads").join(name)
 }
 
@@ -3501,15 +3501,15 @@ mod tests {
         seed_downloads(
             dir.path(),
             &[
-                ("StemDeck-runtime-macOS-arm64-old.tar.zst", 2048),
+                ("KARA-runtime-macOS-arm64-old.tar.zst", 2048),
                 ("ffmpeg-macos.zip", 1024),
-                ("StemDeck-runtime-macOS-arm64.tar.zst", 512),
+                ("KARA-runtime-macOS-arm64.tar.zst", 512),
             ],
         );
         let keep = dir
             .path()
             .join("downloads")
-            .join("StemDeck-runtime-macOS-arm64.tar.zst");
+            .join("KARA-runtime-macOS-arm64.tar.zst");
 
         let freed = super::prune_downloads(dir.path(), Some(&keep));
 
@@ -3616,10 +3616,10 @@ mod tests {
         super::RuntimeManifest {
             version: version.to_string(),
             arch: "arm64".to_string(),
-            runtime_url: "https://example.invalid/StemDeck-runtime-macOS-arm64.tar.zst".to_string(),
+            runtime_url: "https://example.invalid/KARA-runtime-macOS-arm64.tar.zst".to_string(),
             runtime_sha256: "0".repeat(64),
             runtime_size: None,
-            archive_name: Some("StemDeck-runtime-macOS-arm64.tar.zst".to_string()),
+            archive_name: Some("KARA-runtime-macOS-arm64.tar.zst".to_string()),
         }
     }
 

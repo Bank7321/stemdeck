@@ -1,8 +1,8 @@
 {
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0",
   "arch": "arm64",
-  "runtimeUrl": "",
-  "runtimeSha256": "",
-  "runtimeSize": 0,
-  "archiveName": "StemDeck-runtime-macOS-arm64.tar.zst"
+  "runtimeUrl": "http://127.0.0.1:8799/KARA-runtime-macOS-arm64.tar.zst",
+  "runtimeSha256": "b998b952146235e1ac3aa86b734e7962bd83777c26bec84a5313d3ec1cdb89fc",
+  "runtimeSize": 263557400,
+  "archiveName": "KARA-runtime-macOS-arm64.tar.zst"
 }

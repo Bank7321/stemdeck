@@ -27,7 +27,7 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from app.core.config import JOB_ID_RE, JOBS_DIR
+from app.core.config import JOB_ID_RE, JOBS_DIR, ydl_js_runtimes
 from app.core.registry import get as registry_get
 
 router = APIRouter(tags=["kara-lyrics"])
@@ -255,6 +255,8 @@ def youtube_captions(video_id: str) -> list[dict]:
         "writesubtitles": True, "writeautomaticsub": True,
         "subtitleslangs": ["th", "th-orig"], "subtitlesformat": "json3",
         "socket_timeout": 15,
+        "js_runtimes": ydl_js_runtimes(),
+        "remote_components": ["ejs:github"],
     }
     with YoutubeDL(opts) as ydl:
         info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False) or {}

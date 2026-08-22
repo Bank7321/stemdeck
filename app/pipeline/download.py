@@ -8,7 +8,7 @@ from pathlib import Path
 
 from yt_dlp import YoutubeDL
 
-from app.core.config import FFMPEG_DIR
+from app.core.config import ydl_js_runtimes, FFMPEG_DIR
 from app.core.models import Job, JobCancelled, _set
 from app.core.settings import get_max_duration_sec, get_video_max_height
 
@@ -292,6 +292,8 @@ def expand_playlist(url: str, limit: int) -> dict:
         "playlistend": max(1, limit) + 1,
         "allowed_extractors": _ALLOWED_PLAYLIST_EXTRACTORS,
         "socket_timeout": _SOCKET_TIMEOUT_SEC,
+        "js_runtimes": ydl_js_runtimes(),
+        "remote_components": ["ejs:github"],
     }
     with YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(playlist_url, download=False) or {}
@@ -367,6 +369,8 @@ def _download_video_track(job: Job, url: str, job_dir: Path) -> None:
         "allowed_extractors": _ALLOWED_EXTRACTORS,
         "progress_hooks": [vhook],
         "socket_timeout": _SOCKET_TIMEOUT_SEC,
+        "js_runtimes": ydl_js_runtimes(),
+        "remote_components": ["ejs:github"],
     }
     # Point yt-dlp at the bundled ffmpeg in case a DASH stream needs remuxing;
     # in portable builds ffmpeg is not on PATH.
@@ -409,6 +413,8 @@ def download(job: Job, url: str, job_dir: Path) -> Path:
                 "noplaylist": True,
                 "allowed_extractors": _ALLOWED_EXTRACTORS,
                 "socket_timeout": _SOCKET_TIMEOUT_SEC,
+        "js_runtimes": ydl_js_runtimes(),
+        "remote_components": ["ejs:github"],
             }
         ) as ydl:
             return ydl.extract_info(url, download=False) or {}
@@ -456,6 +462,8 @@ def download(job: Job, url: str, job_dir: Path) -> Path:
         "allowed_extractors": _ALLOWED_EXTRACTORS,
         "progress_hooks": [hook],
         "socket_timeout": _SOCKET_TIMEOUT_SEC,
+        "js_runtimes": ydl_js_runtimes(),
+        "remote_components": ["ejs:github"],
     }
 
     def _fetch() -> dict:

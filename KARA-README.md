@@ -75,6 +75,43 @@ PORT=8765 ./run.sh start      # เปิด http://localhost:8765
 
 คีย์ลัด: `Space` เล่น/หยุด · `K` คาราโอเกะ · `←`/`→` ±5 วิ · `[`/`]` คีย์ · `-`/`=` ความเร็ว · `N` เพลงถัดไป · `M` ไมค์
 
+## แอป desktop (Tauri) — macOS
+
+โครงเดิมของ StemDeck: Tauri shell เปิดหน้า setup (`desktop/ui/`) → ดาวน์โหลด **runtime pack** (Python + deps + deno + backend)
+ครั้งแรก → หา ffmpeg → ตั้ง torch device → warm-up โมเดล → spawn uvicorn → webview เปลี่ยนไปที่ `http://127.0.0.1:<port>`
+(หน้า KARA) ข้อมูลอยู่ที่ `~/Library/Application Support/KARA/` (runtime, ffmpeg, models, logs) งานอยู่ `~/Documents/KARA`
+
+```bash
+# ครั้งแรก
+brew install deno zstd          # deno ถูก bundle เข้า runtime pack
+(cd desktop && npm ci)           # Tauri CLI
+rustup target add aarch64-apple-darwin
+
+# 1) runtime pack (ใช้ Python ของ uv = python-build-standalone ไม่ใช่ .venv)
+ARCH=arm64 VERSION=0.1.0 RELEASE_BASE_URL=http://127.0.0.1:8799 \
+PYTHON_BIN=$HOME/.local/share/uv/python/cpython-3.12-macos-aarch64-none/bin/python3.12 \
+scripts/macos/make-runtime-pack.sh
+# → .build/KARA-runtime-macOS-arm64.tar.zst + .build/runtime-manifest-arm64.json
+
+# 2) ทดสอบแบบ dev (แอปอ่าน manifest จาก desktop/ui/runtime-manifest.json)
+cp .build/runtime-manifest-arm64.json desktop/ui/runtime-manifest.json
+(cd .build && python3 -m http.server 8799 --bind 127.0.0.1 &)   # เสิร์ฟ pack ให้แอปโหลด
+(cd desktop && CI=true npx tauri dev)
+
+# 3) build .app + .dmg จริง (RELEASE_BASE_URL ต้องเป็น URL ที่ลูกค้าโหลดได้ เช่น S3/CDN)
+ARCH=arm64 VERSION=0.1.0 scripts/macos/make-app.sh
+ARCH=arm64 VERSION=0.1.0 scripts/macos/make-dmg.sh
+```
+
+- Rebrand แล้ว: `tauri.conf.json` (productName KARA, identifier `app.kara.desktop`), ไอคอน `desktop/src-tauri/icons/` (ต้นฉบับ
+  สร้างด้วย Pillow → `npx tauri icon`), `main.rs` ชื่อ/โฟลเดอร์ข้อมูล, สคริปต์ `scripts/macos/*`, ข้อความหน้า setup
+- **deno**: `app/core/config.py: deno_executable()` หา `STEMDECK_DENO` → `runtime/deno/deno` → PATH แล้วส่ง
+  `js_runtimes` + `remote_components=["ejs:github"]` ให้ yt-dlp ทุกจุด (ไม่งั้น signature/n-challenge แก้ไม่ได้ format หาย)
+  `/api/health` รายงาน `js_runtime`
+- ค่า `versionMismatch` ใน setup.js: ถ้า manifest มี version ที่ต่างจาก runtime ที่ติดตั้ง จะบังคับโหลด pack ใหม่ —
+  dev บน .venv จึงต้องมี pack เสมอ (หรือแก้ manifest ให้ไม่มี version)
+- ยังไม่ทำ: Windows portable (`scripts/windows/make-portable.ps1`), code signing/notarize, auto-update
+
 ## กับดักที่เจอแล้ว
 
 - pipeline ทำทีละ job: job ที่ค้าง (เช่น Live stream) = ทุกเพลงหลังจากนั้นรอคิวตลอด → ต้องกันที่ทางเข้า (ทำแล้ว 3 ชั้น: UI / `/prepare` ด้วย duration / `download.py`)

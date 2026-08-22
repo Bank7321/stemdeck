@@ -27,7 +27,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from yt_dlp import YoutubeDL
 
-from app.core.config import JOBS_DIR, MAX_PENDING_URL_JOBS
+from app.core.config import JOBS_DIR, MAX_PENDING_URL_JOBS, ydl_js_runtimes
 from app.core.models import Job
 from app.core.registry import all_jobs as registry_all_jobs
 from app.core.registry import persist as registry_persist
@@ -95,6 +95,8 @@ def _yt_search_blocking(query: str, limit: int) -> list[dict]:
         "skip_download": True,
         "noplaylist": True,
         "socket_timeout": 15,
+        "js_runtimes": ydl_js_runtimes(),
+        "remote_components": ["ejs:github"],
     }
     with YoutubeDL(opts) as ydl:
         info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False) or {}

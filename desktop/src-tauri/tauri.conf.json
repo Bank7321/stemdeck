@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "StemDeck",
+  "productName": "KARA",
   "version": "0.0.0",
-  "identifier": "app.stemdeck.desktop",
+  "identifier": "app.kara.desktop",
   "build": {
     "frontendDist": "../ui",
     "beforeDevCommand": "",
@@ -12,12 +12,12 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "StemDeck",
-        "width": 1280,
-        "height": 820,
-        "minWidth": 1024,
-        "minHeight": 720,
-        "backgroundColor": "#050b10",
+        "title": "KARA — ร้องคาราโอเกะจาก YouTube",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1100,
+        "minHeight": 700,
+        "backgroundColor": "#ffffff",
         "dragDropEnabled": false
       }
     ],
@@ -27,8 +27,14 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["app"],
-    "icon": ["icons/icon.icns", "icons/icon.png", "icons/icon.ico"],
+    "targets": [
+      "app"
+    ],
+    "icon": [
+      "icons/icon.icns",
+      "icons/icon.png",
+      "icons/icon.ico"
+    ],
     "macOS": {
       "minimumSystemVersion": "13.0",
       "dmg": {

@@ -225,7 +225,7 @@ def _is_mobile_ua(user_agent: str) -> bool:
 
 
 app = FastAPI(
-    title="StemDeck",
+    title="KARA",
     description="Paste a YouTube URL or upload an audio file, get audio stems split into a DAW-style player.",
     version=app_version(),
     lifespan=lifespan,
@@ -258,6 +258,14 @@ def health_root() -> dict[str, object]:
 
 @app.get("/api/health", tags=["health"])
 def health() -> dict[str, object]:
+    from app.core.config import deno_executable
+
+    _h = _health_impl()
+    _h["js_runtime"] = deno_executable()
+    return _h
+
+
+def _health_impl() -> dict[str, object]:
     return {
         "name": "StemDeck",
         "status": "ok",

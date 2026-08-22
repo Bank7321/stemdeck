@@ -153,6 +153,16 @@ for package in packages:
     print(f"  OK {package}")
 PY
 
+echo "==> Bundling deno (JavaScript runtime for yt-dlp)"
+DENO_BIN="${DENO_BIN:-$(command -v deno || true)}"
+if [[ -z "$DENO_BIN" ]]; then
+  echo "ERROR: deno not found; install with 'brew install deno' or set DENO_BIN" >&2
+  exit 1
+fi
+mkdir -p "$RUNTIME_DIR/deno"
+cp "$DENO_BIN" "$RUNTIME_DIR/deno/deno"
+chmod +x "$RUNTIME_DIR/deno/deno"
+
 echo "==> Staging backend"
 cp -R "$REPO_ROOT/app" "$BACKEND_DIR/app"
 cp -R "$REPO_ROOT/static" "$BACKEND_DIR/static"
@@ -182,12 +192,12 @@ echo "==> Stripping Python caches"
 find "$PYTHON_DIR" -type d -name "__pycache__" -prune -exec rm -rf {} + 2>/dev/null || true
 find "$PYTHON_DIR" -type f \( -name "*.pyc" -o -name "*.pyo" \) -delete
 
-ARCHIVE_NAME="StemDeck-runtime-macOS-${ARCH}.tar.zst"
+ARCHIVE_NAME="KARA-runtime-macOS-${ARCH}.tar.zst"
 ARCHIVE_PATH="${BUILD_DIR}/${ARCHIVE_NAME}"
 if command -v zstd >/dev/null 2>&1; then
   tar --zstd -cf "$ARCHIVE_PATH" -C "$STAGING" runtime
 else
-  ARCHIVE_NAME="StemDeck-runtime-macOS-${ARCH}.tar.gz"
+  ARCHIVE_NAME="KARA-runtime-macOS-${ARCH}.tar.gz"
   ARCHIVE_PATH="${BUILD_DIR}/${ARCHIVE_NAME}"
   tar -czf "$ARCHIVE_PATH" -C "$STAGING" runtime
 fi

@@ -328,3 +328,30 @@ def ensure_runtime_dirs() -> None:
     )
     for path in paths:
         path.mkdir(parents=True, exist_ok=True)
+
+
+# ---------------------------------------------------------------- KARA: JS runtime
+# YouTube extraction in yt-dlp now needs a JavaScript runtime (deno by default,
+# see https://github.com/yt-dlp/yt-dlp/wiki/EJS). The desktop build ships deno
+# inside the runtime pack (runtime/deno/deno); dev machines use whatever is on
+# PATH. STEMDECK_DENO overrides both.
+def deno_executable() -> str | None:
+    import shutil
+
+    name = "deno.exe" if os.name == "nt" else "deno"
+    for cand in (
+        os.environ.get("STEMDECK_DENO", "").strip() or None,
+        str(ROOT / "deno" / name),
+        str(ROOT.parent / "deno" / name),
+        str(DATA_DIR / "deno" / name),
+    ):
+        if cand and Path(cand).is_file():
+            return cand
+    return shutil.which("deno")
+
+
+def ydl_js_runtimes() -> dict:
+    """Value for YoutubeDL(params={"js_runtimes": ...}). Empty path config lets
+    yt-dlp look on PATH itself; an explicit path points at the bundled binary."""
+    exe = deno_executable()
+    return {"deno": {"path": exe}} if exe else {"deno": {}}

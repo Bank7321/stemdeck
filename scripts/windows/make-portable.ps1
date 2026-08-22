@@ -1,7 +1,7 @@
 param(
   [string]$Configuration = "release",
   [string]$OutputRoot    = "dist",
-  [string]$PackageName   = "StemDeck-Windows-x64",
+  [string]$PackageName   = "KARA-Windows-x64",
   [string]$PackageVersion,
   [switch]$SkipTauriBuild,
   [switch]$CpuOnly,
@@ -134,7 +134,7 @@ function Assert-Fresh-TauriBuild {
   if ($newerSources.Count -gt 0) {
     $list = ($newerSources | Select-Object -First 8 | ForEach-Object { "  - $($_.FullName)" }) -join "`n"
     throw @"
--SkipTauriBuild would package a stale StemDeck.exe.
+-SkipTauriBuild would package a stale KARA.exe.
 
 The existing executable is older than desktop UI/Tauri source files:
 $list
@@ -169,7 +169,7 @@ foreach ($Dir in @("cache", "downloads", "ffmpeg", "jobs", "logs", "models")) {
   New-Item -ItemType Directory -Force (Join-Path $Stage "data\$Dir") | Out-Null
 }
 # Portable marker: present in every zip (CPU and NVIDIA alike) so double-
-# clicking StemDeck.exe uses .\data next to the exe for ffmpeg/models/config/
+# clicking KARA.exe uses .\data next to the exe for ffmpeg/models/config/
 # logs instead of AppData (#399). Root-only trust, mirroring cpu-only below.
 New-Item -ItemType File -Force (Join-Path $Stage "portable.txt") | Out-Null
 if ($CpuOnly) {
@@ -267,7 +267,7 @@ if (-not (Test-Path $TargetExe)) {
   throw "Tauri executable not found at $TargetExe"
 }
 
-Copy-Item -Force $TargetExe (Join-Path $Stage "StemDeck.exe")
+Copy-Item -Force $TargetExe (Join-Path $Stage "KARA.exe")
 
 Compress-Archive -Path (Join-Path $Stage "*") -DestinationPath $ZipPath -Force
 $Hash = Get-FileHash -Algorithm SHA256 $ZipPath
