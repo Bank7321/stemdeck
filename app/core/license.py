@@ -41,6 +41,7 @@ _SALT = b"kara-machine-v1"
 _state_path = DATA_DIR / "license.json"
 _lock = threading.Lock()
 _cache: dict | None = None
+_cache_mtime: float = -1.0
 _last_error: str | None = None
 
 
@@ -87,21 +88,28 @@ def machine_name() -> str:
 
 # ------------------------------------------------------------ state
 def _load() -> dict:
-    global _cache
-    if _cache is None:
+    """Cached state, re-read whenever the file on disk changed (mtime)."""
+    global _cache, _cache_mtime
+    try:
+        mtime = _state_path.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    if _cache is None or mtime != _cache_mtime:
         try:
             _cache = json.loads(_state_path.read_text(encoding="utf-8"))
         except Exception:
             _cache = {}
+        _cache_mtime = mtime
     return _cache
 
 
 def _save(state: dict) -> None:
-    global _cache
+    global _cache, _cache_mtime
     _cache = state
     try:
         _state_path.parent.mkdir(parents=True, exist_ok=True)
         _state_path.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+        _cache_mtime = _state_path.stat().st_mtime
     except OSError:
         logger.warning("could not write license state", exc_info=True)
 
