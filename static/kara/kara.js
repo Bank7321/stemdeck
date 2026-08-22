@@ -652,7 +652,9 @@
           <div class="player-wrap" id="playerWrap">
             <div id="yt"></div>
             <img class="poster" id="poster" hidden alt="" />
-            <button class="kara-on-tag" id="karaTag" hidden title="กดเพื่อ เปิด/ปิด เสียงนักร้อง (V)">🎤 โหมดคาราโอเกะ</button>
+            <div class="kara-seg" id="karaTag" hidden title="Karaoke On = ตัดเสียงนักร้อง (ร้องเอง) · Off = ได้ยินเสียงนักร้อง · คีย์ V">
+              <span class="lbl">Karaoke</span><button type="button" data-v="on">On</button><button type="button" data-v="off">Off</button>
+            </div>
             <div class="audio-only-note" id="audioOnlyNote" hidden>วิดีโอนี้เจ้าของไม่อนุญาตให้ฝัง — เล่นเฉพาะเสียง</div>
             <div class="lyric-overlay" id="lyricOverlay" hidden>
               <div class="ly cur" id="lyCur"></div>
@@ -670,7 +672,7 @@
           <div class="transport" id="transport" hidden>
             <button class="pp" id="ppBtn" aria-label="เล่น/หยุด">▶</button>
             <button class="nx" id="nextBtn" title="เพลงถัดไปในคิว (N)" aria-label="เพลงถัดไป">⏭</button>
-            <button class="voice" id="voiceBtn" hidden title="เปิด/ปิดเสียงนักร้อง (V)">🎤 เสียงนักร้อง: ปิด</button>
+            <div class="kara-seg bar" id="voiceBtn" hidden title="Karaoke On = ตัดเสียงนักร้อง · Off = ได้ยินเสียงนักร้อง · คีย์ V"><span class="lbl">Karaoke</span><button type="button" data-v="on">On</button><button type="button" data-v="off">Off</button></div>
             <span class="time" id="tCur">0:00</span>
             <input type="range" class="seek" id="seek" min="0" max="1000" value="0" />
             <span class="time" id="tDur">0:00</span>
@@ -722,7 +724,7 @@
     };
 
     /* ---- theater mode: no mouse activity while playing -> video + lyrics fill the window ---- */
-    const IDLE_MS = 5000;
+    const IDLE_MS = 15000;
     let idleTimer = null, theater = false;
     function setTheater(on) {
       if (document.body.classList.contains("theater") === on) return;
@@ -883,28 +885,23 @@
     // Badge on the video = vocal on/off switch inside karaoke mode (the instrumental,
     // key/tempo, loudness and lyrics all stay; only the singer's voice toggles).
     let lastVocal = 1;
+    // Karaoke On = singer's voice removed (you sing); Off = voice audible. Active choice is
+    // coloured (On blue / Off red), the other one grey. Same control on the video and the bar.
     function drawKaraTag() {
-      const voiceOn = engine.vocal > 0.01;
-      const tag = $("#karaTag");
-      if (tag) {
-        tag.hidden = !(engine.buffers && karaOn);
-        tag.classList.toggle("off", voiceOn);
-        tag.innerHTML = voiceOn
-          ? `🎶 เสียงนักร้อง: เปิด ${Math.round(engine.vocal * 100)}% <small>กดเพื่อปิด แล้วร้องเอง</small>`
-          : "🎤 เสียงนักร้อง: ปิด <small>กดเพื่อเปิดเสียงนักร้อง</small>";
-      }
-      const vb = $("#voiceBtn");
-      if (vb) {
-        vb.hidden = !(engine.buffers && karaOn);
-        vb.classList.toggle("on", voiceOn);
-        vb.textContent = voiceOn ? `🎶 เสียงนักร้อง: เปิด ${Math.round(engine.vocal * 100)}%` : "🎤 เสียงนักร้อง: ปิด";
+      const karaokeOn = engine.vocal <= 0.01;
+      for (const el of [$("#karaTag"), $("#voiceBtn")]) {
+        if (!el) continue;
+        el.hidden = !(engine.buffers && karaOn);
+        el.querySelector('[data-v="on"]').classList.toggle("active", karaokeOn);
+        el.querySelector('[data-v="off"]').classList.toggle("active", !karaokeOn);
       }
     }
-    function toggleVocal() {
+    function setKaraoke(on) {
       if (!engine.buffers) return;
-      if (engine.vocal > 0.01) { lastVocal = engine.vocal; setVocalLevel(0); }
+      if (on) { if (engine.vocal > 0.01) lastVocal = engine.vocal; setVocalLevel(0); }
       else setVocalLevel(lastVocal || 1);
     }
+    function toggleVocal() { setKaraoke(engine.vocal > 0.01); }
     function setVocalLevel(v) {
       engine.setVocal(v); prefs.vocal = v;
       const vr = $("#vocalRange"); if (vr) { vr.value = Math.round(v * 100); $("#vocalPct").textContent = `${Math.round(v * 100)}%`; markPreset(); }
@@ -920,8 +917,13 @@
       } else if (audioOnly && !on) engine.pause();
       renderPanel();
     }
-    $("#karaTag").addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); toggleVocal(); });
-    $("#voiceBtn").addEventListener("click", (e) => { e.preventDefault(); toggleVocal(); });
+    for (const el of [$("#karaTag"), $("#voiceBtn")]) {
+      el.addEventListener("click", (e) => {
+        const b = e.target.closest("button[data-v]"); if (!b) return;
+        e.preventDefault(); e.stopPropagation();
+        setKaraoke(b.dataset.v === "on");
+      });
+    }
 
     /* ---- panel ---- */
     function renderPanel() {
