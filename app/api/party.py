@@ -254,6 +254,32 @@ async def set_now(body: NowBody, request: Request) -> dict:
     return _public(request)
 
 
+# ---- playback position for guests' lyrics (not versioned: changes every second)
+_pos: dict = {"t": 0.0, "playing": False, "at": 0.0, "video_id": None}
+
+
+class PosBody(BaseModel):
+    t: float
+    playing: bool = False
+    video_id: str | None = None
+
+
+@router.post("/pos")
+async def set_pos(body: PosBody, request: Request) -> dict:
+    if not _is_host(request):
+        raise HTTPException(status_code=403, detail="host only")
+    _pos.update({"t": float(body.t), "playing": bool(body.playing), "at": time.time(), "video_id": body.video_id})
+    return {"ok": True}
+
+
+@router.get("/pos")
+async def get_pos() -> dict:
+    """Guests poll this ~1/s and extrapolate between polls."""
+    age = time.time() - _pos["at"] if _pos["at"] else 999
+    t = _pos["t"] + (age if _pos["playing"] and age < 10 else 0)
+    return {"t": round(t, 2), "playing": bool(_pos["playing"]) and age < 10, "video_id": _pos["video_id"], "now": _state["now"]}
+
+
 @router.post("/shift")
 async def shift(request: Request) -> dict:
     """Host takes the next song off the list."""

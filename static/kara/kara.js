@@ -792,7 +792,7 @@
     pageCleanup = () => {
       watchToken++; // invalidates this page's pending awaits
       offJobs(); clearInterval(syncTimer); clearInterval(uiTimer); clearTimeout(shiftNoteTimer); clearInterval(lyricTimer); clearTimeout(asrPollTimer);
-      clearTimeout(melodyPollTimer); clearInterval(micClock); if (stripRaf) cancelAnimationFrame(stripRaf); mic.onPitch = null;
+      clearTimeout(melodyPollTimer); clearInterval(micClock); clearInterval(posClock); if (stripRaf) cancelAnimationFrame(stripRaf); mic.onPitch = null;
       if (onKey) document.removeEventListener("keydown", onKey);
       document.removeEventListener("kara:queue", drawQueue);
       ["kara:playlists", "kara:library", "kara:queue"].forEach((ev) => document.removeEventListener(ev, onLibEvt));
@@ -1321,6 +1321,8 @@
     }
     // keep the worklet's clock + key shift in sync with playback
     const micClock = setInterval(() => { if (mic.enabled) { mic.setTime(curTime()); mic.setShift(engine.pitch); } }, 200);
+    // party: guests' phones follow the lyrics from this position
+    const posClock = setInterval(() => { if (party.on) fetch("/api/kara/party/pos", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ t: curTime() - (lyrics ? lyrics.offset || 0 : 0), playing: isPlaying(), video_id: vid }) }).catch(() => {}); }, 1000);
 
     /* ---- mic panel ---- */
     function renderMicPanel() {

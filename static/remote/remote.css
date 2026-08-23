@@ -46,3 +46,7 @@ dialog::backdrop { background:rgba(0,0,0,.6); }
 dialog input { width:100%; height:44px; padding:0 12px; border-radius:10px; border:1px solid var(--line); background:var(--bg); color:var(--fg); font-size:16px; margin:8px 0 12px; }
 dialog menu { display:flex; justify-content:flex-end; margin:0; padding:0; }
 dialog button { border:0; background:var(--accent); color:#fff; border-radius:20px; padding:10px 20px; font-weight:700; }
+
+.lyrics { margin:10px 16px 0; padding:14px 16px 16px; border-radius:14px; background:#000; border:1px solid #2a2a33; text-align:center; min-height:86px; }
+.lyrics .cur { font-size:22px; font-weight:800; color:#ffe16a; line-height:1.35; }
+.lyrics .next { font-size:16px; font-weight:600; color:#fff; opacity:.85; margin-top:6px; line-height:1.3; }
