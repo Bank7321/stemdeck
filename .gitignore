@@ -89,3 +89,9 @@ Thumbs.db
 
 # Imported design references (kept local, not shipped)
 design/
+
+# KARA runtime state files (dev: DATA_DIR = repo root)
+party.json
+license.json
+updater.json
+machine-fallback.id
