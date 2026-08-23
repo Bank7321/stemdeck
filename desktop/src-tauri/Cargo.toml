@@ -1,7 +1,7 @@
 [package]
 name = "kara"
 # Placeholder — stamped from the git tag at build time (Woodpecker / make-app.sh). #169
-version = "0.1.0"
+version = "0.1.1"
 description = "KARA Play karaoke desktop launcher"
 authors = ["KARA"]
 edition = "2021"

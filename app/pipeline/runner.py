@@ -201,6 +201,9 @@ def _run_common(job: Job, source: Path, job_dir: Path) -> None:
         from app.api.lyrics import prefetch_for_job
 
         threading.Thread(target=prefetch_for_job, args=(job.id, job.title or ""), daemon=True).start()
+        from app.pipeline.melody import start_background as _melody_bg
+
+        _melody_bg(job.id)
     _check_cancel(job)
     mix_path = make_selected_mix(job, stems_dir, found)
     if mix_path is not None:

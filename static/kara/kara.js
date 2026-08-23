@@ -581,7 +581,25 @@
 
   /* ------------------------------------------------------------ mic */
   class MicChain {
-    constructor() { this.ctx = null; this.stream = null; this.nodes = null; this.volume = 0.8; this.echo = 0.35; this.enabled = false; this.wasOn = false; }
+    constructor() { this.ctx = null; this.stream = null; this.nodes = null; this.volume = 0.8; this.echo = 0.35; this.enabled = false; this.wasOn = false; this.pitchNode = null; this.onPitch = null; this.assist = false; this.strength = 0.8; this.melody = null; this.testOsc = null; }
+    async _ensureWorklet(ctx) {
+      if (ctx.__karaPitchLoaded) return true;
+      try { await ctx.audioWorklet.addModule("/kara/pitch-worklet.js"); ctx.__karaPitchLoaded = true; return true; }
+      catch (e) { console.warn("pitch worklet unavailable", e); return false; }
+    }
+    _makePitchNode(ctx) {
+      const node = new AudioWorkletNode(ctx, "kara-pitch", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+      node.port.onmessage = (e) => { if (e.data.type === "pitch" && this.onPitch) this.onPitch(e.data); };
+      node.port.postMessage({ type: "config", assist: this.assist, strength: this.strength });
+      if (this.melody) node.port.postMessage({ type: "melody", f0: this.melody.f0, hop: this.melody.hop });
+      return node;
+    }
+    setAssist(on) { this.assist = on; if (this.pitchNode) this.pitchNode.port.postMessage({ type: "config", assist: on }); }
+    setStrength(s) { this.strength = s; if (this.pitchNode) this.pitchNode.port.postMessage({ type: "config", strength: s }); }
+    setShift(semi) { if (this.pitchNode) this.pitchNode.port.postMessage({ type: "config", shift: semi }); }
+    setMode(mode) { if (this.pitchNode) this.pitchNode.port.postMessage({ type: "config", mode }); }
+    setMelody(f0Array, hop) { this.melody = { f0: f0Array, hop }; if (this.pitchNode) this.pitchNode.port.postMessage({ type: "melody", f0: f0Array, hop }); }
+    setTime(t) { if (this.pitchNode) this.pitchNode.port.postMessage({ type: "time", t }); }
     _impulse(ctx, seconds = 1.6, decay = 2.5) {
       const rate = ctx.sampleRate, len = Math.floor(rate * seconds), buf = ctx.createBuffer(2, len, rate);
       for (let ch = 0; ch < 2; ch++) { const d = buf.getChannelData(ch); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decay); }
@@ -590,8 +608,17 @@
     async enable(ctx) {
       if (this.enabled) return;
       this.ctx = ctx;
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, latency: 0 }, video: false });
-      const src = ctx.createMediaStreamSource(this.stream);
+      let src;
+      if (this.testTone) {
+        // synthetic singer for testing without a mic (also lets automated tests exercise the chain)
+        this.testOsc = ctx.createOscillator(); this.testOsc.type = "sawtooth"; this.testOsc.frequency.value = this.testTone; this.testOsc.start();
+        const g = ctx.createGain(); g.gain.value = 0.2; this.testOsc.connect(g); src = g; this.stream = { getTracks: () => [] };
+      } else {
+        this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, latency: 0 }, video: false });
+        src = ctx.createMediaStreamSource(this.stream);
+      }
+      const hasWorklet = await this._ensureWorklet(ctx);
+      this.pitchNode = hasWorklet ? this._makePitchNode(ctx) : null;
       const inGain = ctx.createGain();
       const dry = ctx.createGain();
       const delay = ctx.createDelay(1.0); delay.delayTime.value = 0.26;
@@ -600,7 +627,8 @@
       const conv = ctx.createConvolver(); conv.buffer = this._impulse(ctx);
       const rev = ctx.createGain();
       const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 90;
-      src.connect(hp); hp.connect(inGain);
+      src.connect(hp);
+      if (this.pitchNode) { hp.connect(this.pitchNode); this.pitchNode.connect(inGain); } else hp.connect(inGain);
       inGain.connect(dry); dry.connect(ctx.destination);
       inGain.connect(delay); delay.connect(fb); fb.connect(delay); delay.connect(wet); wet.connect(ctx.destination);
       inGain.connect(conv); conv.connect(rev); rev.connect(ctx.destination);
@@ -611,6 +639,8 @@
     disable() {
       if (!this.enabled) return;
       Object.values(this.nodes).forEach((n) => { try { n.disconnect(); } catch (_) {} });
+      if (this.pitchNode) { try { this.pitchNode.disconnect(); } catch (_) {} this.pitchNode = null; }
+      if (this.testOsc) { try { this.testOsc.stop(); } catch (_) {} this.testOsc = null; }
       this.stream.getTracks().forEach((t) => t.stop());
       this.nodes = null; this.stream = null; this.enabled = false;
     }
@@ -642,7 +672,7 @@
   let pageCleanup = null;
   let autoplayNext = false;
   // Settings that survive switching songs.
-  const prefs = { vocal: 0, music: 1, pitch: 0, tempo: 1, norm: localStorage.getItem("kara.norm") !== "0", lyricsOn: localStorage.getItem("kara.lyrics") !== "0", lyricsPos: localStorage.getItem("kara.lyricsPos") || "below" };
+  const prefs = { vocal: 0, music: 1, pitch: 0, tempo: 1, norm: localStorage.getItem("kara.norm") !== "0", lyricsOn: localStorage.getItem("kara.lyrics") !== "0", lyricsPos: localStorage.getItem("kara.lyricsPos") || "below", assist: localStorage.getItem("kara.assist") === "1", assistStrength: +(localStorage.getItem("kara.assistStrength") || 0.8), noteStrip: localStorage.getItem("kara.noteStrip") !== "0" };
 
   let watchToken = 0;
   async function renderWatch(vid) {
@@ -673,6 +703,7 @@
               <div class="ly next" id="lyNext"></div>
             </div>
           </div>
+          <div class="note-strip" id="noteStrip" hidden><canvas id="noteCanvas"></canvas><div class="score" id="scoreBox"></div></div>
           <div class="lyric-below" id="lyricBelow" hidden></div>
           <div class="watch-head">
             <div>
@@ -720,11 +751,12 @@
     let player = null, playerOk = false, audioOnly = false, karaOn = false, syncTimer = null, uiTimer = null;
     let seeking = false, ended = false, shiftNoteTimer = null;
     let lyrics = null, lyricsSearched = false, lyricIdx = -2, lyricTimer = null;
-    window.__kara = { engine, mic, queue, get player() { return player; }, get karaOn() { return karaOn; }, get audioOnly() { return audioOnly; }, get theater() { return document.body.classList.contains("theater"); } };
+    window.__kara = { engine, mic, queue, get player() { return player; }, get karaOn() { return karaOn; }, get audioOnly() { return audioOnly; }, get theater() { return document.body.classList.contains("theater"); }, get score() { return score; }, get melody() { return melody; }, get lastPitch() { return lastPitch; } };
     let offJobs = () => {}, onKey = null;
     pageCleanup = () => {
       watchToken++; // invalidates this page's pending awaits
       offJobs(); clearInterval(syncTimer); clearInterval(uiTimer); clearTimeout(shiftNoteTimer); clearInterval(lyricTimer); clearTimeout(asrPollTimer);
+      clearTimeout(melodyPollTimer); clearInterval(micClock); if (stripRaf) cancelAnimationFrame(stripRaf); mic.onPitch = null;
       if (onKey) document.removeEventListener("keydown", onKey);
       document.removeEventListener("kara:queue", drawQueue);
       ["kara:playlists", "kara:library", "kara:queue"].forEach((ev) => document.removeEventListener(ev, onLibEvt));
@@ -1030,7 +1062,7 @@
           markPreset();
         }
         renderMicPanel();
-        renderLyricsPanel(); loadLyrics();
+        renderLyricsPanel(); loadLyrics(); loadMelody();
       }
     }
     function refreshShiftNote() { clearTimeout(shiftNoteTimer); shiftNoteTimer = setTimeout(renderPanel, 700); }
@@ -1167,6 +1199,93 @@
       $("#lyCancel").onclick = () => { box.hidden = true; };
     }
 
+    /* ---- melody / note strip / score / pitch assist ---- */
+    let melody = null, melodyPollTimer = null, melodyPolls = 0;
+    const pitchTrail = [];  // [{t, midi}] user's pitch (song time)
+    const score = { hit: 0, total: 0, streak: 0, best: 0 };
+    let stripRaf = null, lastPitch = null;
+    async function loadMelody() {
+      if (!brief || brief.status !== "done" || melody) return;
+      try {
+        const d = await api.get(`/api/kara/melody/${brief.job_id}`);
+        if (!alive()) return;
+        if (d.status === "done") {
+          melody = { f0: Float32Array.from(d.f0), hop: d.hop };
+          mic.setMelody(melody.f0, melody.hop);
+          renderMicPanel(); updateStrip();
+        } else if (d.status === "pending" && melodyPolls++ < 40) { clearTimeout(melodyPollTimer); melodyPollTimer = setTimeout(loadMelody, 5000); }
+      } catch (_) {}
+    }
+    function melodyMidiAt(t) {
+      if (!melody) return 0;
+      const i = Math.round(t / melody.hop); let f = 0;
+      for (let k = 0; k <= 4 && !f; k++) { f = melody.f0[i - k] || 0; if (!f) f = melody.f0[i + k] || 0; }
+      return f ? 69 + 12 * Math.log2(f / 440) + engine.pitch : 0;
+    }
+    mic.onPitch = (p) => {
+      lastPitch = p;
+      if (p.f0 > 0 && p.clarity > 0.6 && p.t >= 0) {
+        let m = 69 + 12 * Math.log2(p.f0 / 440);
+        const tgt = melodyMidiAt(p.t);
+        if (tgt) { while (m - tgt > 6) m -= 12; while (tgt - m > 6) m += 12; }
+        pitchTrail.push({ t: p.t, midi: m });
+        if (pitchTrail.length > 400) pitchTrail.shift();
+        if (tgt && isPlaying()) {
+          score.total++;
+          if (Math.abs(m - tgt) <= 0.5) { score.hit++; score.streak++; score.best = Math.max(score.best, score.streak); } else score.streak = 0;
+        }
+      }
+    };
+    function updateStrip() {
+      const strip = $("#noteStrip"); if (!strip) return;
+      const show = prefs.noteStrip && mic.enabled && !!melody;
+      strip.hidden = !show;
+      if (show && !stripRaf) stripRaf = requestAnimationFrame(drawStrip);
+      if (!show && stripRaf) { cancelAnimationFrame(stripRaf); stripRaf = null; }
+    }
+    function drawStrip() {
+      stripRaf = null;
+      const strip = $("#noteStrip"); if (!strip || strip.hidden) return;
+      const cv = $("#noteCanvas"); const W = cv.clientWidth, H = cv.clientHeight;
+      if (cv.width !== W * devicePixelRatio || cv.height !== H * devicePixelRatio) { cv.width = W * devicePixelRatio; cv.height = H * devicePixelRatio; }
+      const g = cv.getContext("2d"); g.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+      g.clearRect(0, 0, W, H);
+      const now = curTime(), past = 1.5, fut = 3.5, span = past + fut;
+      const xOf = (t) => ((t - (now - past)) / span) * W;
+      // pitch range: centre on the median of the target in view
+      const mids = [];
+      for (let t = now - past; t < now + fut; t += 0.05) { const m = melodyMidiAt(t); if (m) mids.push(m); }
+      mids.sort((a, b) => a - b);
+      const centre = mids.length ? mids[mids.length >> 1] : 60;
+      const lo = centre - 9, hi = centre + 9;
+      const yOf = (m) => H - ((m - lo) / (hi - lo)) * H;
+      // lanes
+      g.strokeStyle = "rgba(255,255,255,.06)"; g.lineWidth = 1;
+      for (let m = Math.ceil(lo); m <= hi; m++) { g.beginPath(); g.moveTo(0, yOf(m)); g.lineTo(W, yOf(m)); g.stroke(); }
+      // target melody as bars
+      g.fillStyle = "rgba(120,170,255,.85)";
+      let segStart = null, segMidi = 0;
+      for (let t = now - past; t <= now + fut + 0.05; t += melody.hop) {
+        const m = melodyMidiAt(t), rm = m ? Math.round(m * 2) / 2 : 0;
+        if (rm && segStart == null) { segStart = t; segMidi = rm; }
+        else if ((!rm || Math.abs(rm - segMidi) > 0.25 || t > now + fut) && segStart != null) {
+          g.fillRect(xOf(segStart), yOf(segMidi) - 5, Math.max(2, xOf(t) - xOf(segStart)), 10);
+          segStart = rm ? t : null; segMidi = rm;
+        }
+      }
+      // user's pitch trail
+      g.fillStyle = "#ffe16a";
+      for (const p of pitchTrail) { if (p.t < now - past || p.t > now) continue; const x = xOf(p.t), y = yOf(p.midi); g.beginPath(); g.arc(x, y, 3, 0, Math.PI * 2); g.fill(); }
+      // now line
+      g.strokeStyle = "rgba(255,61,90,.9)"; g.lineWidth = 2; g.beginPath(); g.moveTo(xOf(now), 0); g.lineTo(xOf(now), H); g.stroke();
+      // score
+      const pct = score.total ? Math.round(100 * score.hit / score.total) : 0;
+      $("#scoreBox").innerHTML = `<b>${pct}%</b> ตรงโน้ต <small>· ต่อเนื่องสูงสุด ${score.best}</small>${lastPitch && lastPitch.assist ? ` <span class="as">🎯 ช่วยร้อง</span>` : ""}`;
+      stripRaf = requestAnimationFrame(drawStrip);
+    }
+    // keep the worklet's clock + key shift in sync with playback
+    const micClock = setInterval(() => { if (mic.enabled) { mic.setTime(curTime()); mic.setShift(engine.pitch); } }, 200);
+
     /* ---- mic panel ---- */
     function renderMicPanel() {
       const mp = $("#micPanel"); mp.hidden = false;
@@ -1180,7 +1299,16 @@
             <div class="ctl"><div class="lbl"><span>ระดับไมค์</span><span id="micVol">${Math.round(mic.volume * 100)}%</span></div><input type="range" id="micRange" min="0" max="100" value="${Math.round(mic.volume * 100)}" /></div>
             <div class="ctl"><div class="lbl"><span>เอคโค่</span><span id="echoVal">${Math.round(mic.echo * 100)}%</span></div><input type="range" id="echoRange" min="0" max="100" value="${Math.round(mic.echo * 100)}" /></div>
           </div>
-          <p class="hint tiny">💡 ถ้ามีเสียงหอน ให้ลดระดับไมค์ หรือหันไมค์ออกจากลำโพง — ใช้หูฟัง/ลำโพงแยกจะดีที่สุด</p>
+          <div class="toggle-row" style="margin-top:14px">
+            <div class="lbl">🎯 ช่วยร้องให้ตรงคีย์ <small>${melody ? "ดึงเสียงคุณเข้าหาโน้ตที่นักร้องต้นฉบับร้องอยู่ (ใช้หูฟังจะดีที่สุด)" : "กำลังวิเคราะห์ทำนองต้นฉบับ…"}</small></div>
+            <button class="switch sm ${prefs.assist ? "on" : ""}" id="assistSwitch" ${melody ? "" : "disabled"} aria-label="เปิด/ปิดช่วยร้อง"></button>
+          </div>
+          <div class="ctl" ${prefs.assist ? "" : "hidden"} id="assistCtl"><div class="lbl"><span>ความแรงของการช่วย</span><span id="assistVal">${Math.round(prefs.assistStrength * 100)}%</span></div><input type="range" id="assistRange" min="20" max="100" step="10" value="${Math.round(prefs.assistStrength * 100)}" /></div>
+          <div class="toggle-row" style="margin-top:12px">
+            <div class="lbl">🎼 แถบโน้ต + คะแนน <small>โน้ตต้นฉบับ (ฟ้า) เทียบกับเสียงคุณ (เหลือง)</small></div>
+            <button class="switch sm ${prefs.noteStrip ? "on" : ""}" id="stripSwitch" aria-label="เปิด/ปิดแถบโน้ต"></button>
+          </div>
+          <p class="hint tiny">💡 ถ้ามีเสียงหอน ให้ลดระดับไมค์ หรือหันไมค์ออกจากลำโพง — ใช้หูฟัง/ลำโพงแยกจะดีที่สุด · ไมค์ Bluetooth จะหน่วง 0.2–0.4 วิ แนะนำไมค์สาย/USB</p>
         </div>`;
       $("#micSwitch").onclick = async () => {
         if (mic.enabled) { mic.disable(); renderMicPanel(); return; }
@@ -1188,10 +1316,19 @@
           if (!engine.ctx) engine.ctx = new (window.AudioContext || window.webkitAudioContext)();
           if (engine.ctx.state === "suspended") await engine.ctx.resume();
           await mic.enable(engine.ctx); toast("🎙️ เปิดไมค์แล้ว ลองพูดดูสิ", "ok");
+          score.hit = score.total = score.streak = score.best = 0; pitchTrail.length = 0;
         } catch (e) { toast(`เปิดไมค์ไม่ได้: ${esc(e.message)}<br><small>ตรวจสอบว่าอนุญาตให้ใช้ไมโครโฟนแล้ว</small>`, "err"); }
         renderMicPanel();
       };
       const mr = $("#micRange"); if (mr) mr.oninput = () => { mic.setVolume(mr.value / 100); $("#micVol").textContent = `${mr.value}%`; };
+      const as = $("#assistSwitch");
+      if (as) as.onclick = () => { prefs.assist = !prefs.assist; localStorage.setItem("kara.assist", prefs.assist ? "1" : "0"); mic.setAssist(prefs.assist); as.classList.toggle("on", prefs.assist); $("#assistCtl").hidden = !prefs.assist; toast(prefs.assist ? "🎯 เปิดช่วยร้องแล้ว — ร้องตามต้นฉบับได้เลย" : "ปิดช่วยร้อง"); };
+      const ar = $("#assistRange");
+      if (ar) ar.oninput = () => { prefs.assistStrength = ar.value / 100; localStorage.setItem("kara.assistStrength", prefs.assistStrength); mic.setStrength(prefs.assistStrength); $("#assistVal").textContent = `${ar.value}%`; };
+      const ss = $("#stripSwitch");
+      if (ss) ss.onclick = () => { prefs.noteStrip = !prefs.noteStrip; localStorage.setItem("kara.noteStrip", prefs.noteStrip ? "1" : "0"); ss.classList.toggle("on", prefs.noteStrip); updateStrip(); };
+      mic.setAssist(prefs.assist); mic.setStrength(prefs.assistStrength);
+      updateStrip();
       const er = $("#echoRange"); if (er) er.oninput = () => { mic.setEcho(er.value / 100); $("#echoVal").textContent = `${er.value}%`; };
     }
 

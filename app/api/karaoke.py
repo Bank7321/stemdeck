@@ -284,3 +284,23 @@ async def loudness(job_id: str) -> dict:
         if job.lufs is not None:
             registry_persist(JOBS_DIR)
     return {"job_id": job.id, "lufs": job.lufs}
+
+
+@router.get("/melody/{job_id}")
+async def melody(job_id: str) -> dict:
+    """Original singer's pitch track (for the note strip / score / pitch assist).
+    Computed in the background on first request."""
+    from app.core.config import JOB_ID_RE
+    from app.core.registry import get as registry_get
+    from app.pipeline import melody as melody_mod
+
+    if not JOB_ID_RE.match(job_id):
+        raise HTTPException(status_code=404, detail="job not found")
+    job = registry_get(job_id)
+    if job is None or job.status != "done":
+        raise HTTPException(status_code=404, detail="job not found")
+    doc = melody_mod.load(job_id)
+    if doc is None:
+        melody_mod.start_background(job_id)
+        return {"status": "pending" if melody_mod.is_running(job_id) else "unavailable"}
+    return {"status": "done", **doc}
