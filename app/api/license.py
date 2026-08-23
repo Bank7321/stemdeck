@@ -37,3 +37,17 @@ async def activate(body: ActivateBody) -> dict:
 @router.post("/release")
 async def release() -> dict:
     return await asyncio.to_thread(lic.release)
+
+
+# ---- maintenance: yt-dlp updater (YouTube changes often; this keeps the downloader current)
+from app.core import updater as _upd  # noqa: E402
+
+
+@router.get("/maintenance")
+async def maintenance() -> dict:
+    return _upd.status()
+
+
+@router.post("/maintenance/update")
+async def maintenance_update() -> dict:
+    return await asyncio.to_thread(_upd.update_now, False)

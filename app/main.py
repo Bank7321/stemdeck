@@ -177,6 +177,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # A restored queue can be dozens of tracks and hours of GPU, and the user
     # may well have opened StemDeck to do something else entirely. They press
     # Start (or simply import something new, which lifts the pause).
+    # KARA: weekly yt-dlp freshness check (YouTube-side changes break downloads otherwise).
+    from app.core.updater import auto_check as _ytdlp_auto_check
+
+    _ytdlp_auto_check()
     resumed = take_pending_resume()
     if resumed:
         # KARA: resume automatically. StemDeck pauses here and waits for a Start

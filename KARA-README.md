@@ -153,7 +153,10 @@ ARCH=arm64 VERSION=0.1.0 scripts/macos/make-dmg.sh
 ## สิ่งที่ต้องทำต่อ (ก่อนขายเป็นแอป)
 
 - [ ] **Bundle JS runtime (deno) ไปกับแอป** — yt-dlp เตือนว่า YouTube ต้องใช้ JS runtime แล้ว (deprecated ถ้าไม่มี) ดู https://github.com/yt-dlp/yt-dlp/wiki/EJS
-- [ ] auto-update yt-dlp แยกจากตัวแอป + fallback cookie จาก browser ของผู้ใช้
+- [x] auto-update yt-dlp (23 ส.ค. 2026): `app/core/updater.py` เช็ค PyPI ทุก 7 วันตอน backend start + ปุ่มในหน้า 🔑
+  (`/api/kara/license/maintenance[/update]`) ติดตั้งลง runtime ที่รันอยู่ มีผลหลังเปิดแอปใหม่; error จาก YouTube-side
+  (`_attach_youtube_hint` ใน download.py) ขึ้นข้อความชี้ไปปุ่มอัปเดต; solver EJS โหลดเองจาก GitHub อยู่แล้ว
+- [ ] fallback cookies จาก browser (กรณี bot check)
 - [ ] Tauri build (`desktop/`) — เปลี่ยนชื่อ/ไอคอน/หน้า setup เป็น KARA
 - [ ] ระบบ license key + ผูกเครื่อง
 - [x] ปรับคีย์/เทมโป้, ไมค์ + เอคโค่, คิวเพลง (22 ส.ค. 2026 — ไมค์ยังไม่ได้ทดสอบด้วยไมค์จริง)

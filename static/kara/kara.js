@@ -945,7 +945,7 @@
         panel.innerHTML = `
           <h3>อยากร้องเพลงนี้ไหม?</h3>
           <p class="hint">กดปุ่มด้านล่าง เครื่องของคุณจะแยกเสียงนักร้องออกให้ เหลือแค่ดนตรี ใช้เวลาประมาณ 1–3 นาที (ขึ้นกับความแรงของเครื่อง) ระหว่างรอจะไปหาเพลงอื่นต่อก็ได้ เสร็จแล้วจะแจ้งเตือน</p>
-          ${b && b.status === "error" ? `<div class="error-box">ครั้งก่อนไม่สำเร็จ: ${esc(b.error_detail || b.error || "")}<br>ลองอีกครั้งได้เลย</div><br>` : ""}
+          ${b && b.status === "error" ? `<div class="error-box">ครั้งก่อนไม่สำเร็จ: ${esc(b.error_detail || b.error || "")}<br>ลองอีกครั้งได้เลย${/อัปเดตตัวโหลด/.test(b.error_detail || "") ? ` · <a href="#/license">ไปหน้าอัปเดตตัวโหลด YouTube →</a>` : ""}</div><br>` : ""}
           ${tooLong ? `<div class="error-box">เพลงนี้ยาว ${fmtDur(card.duration)} เกินกำหนด ${Math.round(maxDuration / 60)} นาที — เลือกคลิปเพลงเดี่ยวแทนคลิปรวมเพลงนะ</div>` : `<button class="bigbtn" id="prepBtn">🎤 ทำเป็นคาราโอเกะ</button>`}`;
         if (!tooLong) $("#prepBtn").onclick = prepare;
         $("#micPanel").hidden = true; $("#lyricsPanel").hidden = true;
@@ -1289,6 +1289,21 @@
     const msg = (detail && detail.message) || "ต้องมีไลเซนส์เพื่อทำคาราโอเกะ";
     toast(`🔑 ${esc(msg)}<br><small>กดเพื่อไปหน้าไลเซนส์</small>`, "err", () => (location.hash = "#/license"));
   }
+  async function loadMaintenance() {
+    const meta = $("#maintMeta"); if (!meta) return;
+    const draw = (m) => {
+      meta.innerHTML = `<div><span>เวอร์ชันที่ใช้อยู่</span><b>${esc(m.ytdlp_current)}</b></div>
+        <div><span>เวอร์ชันล่าสุด</span><b>${esc(m.ytdlp_latest || "—")}</b></div>
+        <div><span>ตรวจล่าสุด</span><b>${m.last_check ? new Date(m.last_check * 1000).toLocaleString("th-TH") : "ยังไม่เคย"}</b></div>`;
+      $("#maintMsg").innerHTML = m.restart_required ? `✅ ติดตั้ง ${esc(m.ytdlp_installed)} แล้ว — <b>ปิดแล้วเปิดแอปใหม่</b>เพื่อใช้งาน` : esc(m.message || m.last_result || "");
+      const b = $("#maintUpdate"); b.disabled = !!m.busy; b.textContent = m.busy ? "กำลังอัปเดต…" : "⬆️ อัปเดตตัวโหลด YouTube เดี๋ยวนี้";
+    };
+    try { draw(await api.get("/api/kara/license/maintenance")); } catch (e) { meta.innerHTML = `<div><span>${esc(e.message)}</span></div>`; }
+    $("#maintUpdate").onclick = async () => {
+      $("#maintUpdate").disabled = true; $("#maintUpdate").textContent = "กำลังตรวจสอบ/ติดตั้ง… (อาจใช้เวลาสักครู่)";
+      try { draw(await api.post("/api/kara/license/maintenance/update", {})); } catch (e) { $("#maintMsg").textContent = e.message; $("#maintUpdate").disabled = false; }
+    };
+  }
   async function renderLicensePage() {
     setNav("license"); spinner();
     const s = await refreshLicense(true);
@@ -1320,7 +1335,15 @@
               ${lic.key ? `<button class="act danger" id="licRelease">ปลดคีย์ออกจากเครื่องนี้</button>` : ""}
             </div>
           </div>
+          <div class="card-lic" id="maintBox" style="margin-top:18px">
+            <h2>🛠 ตัวโหลด YouTube (yt-dlp)</h2>
+            <p class="hint">YouTube เปลี่ยนระบบเป็นระยะ แอปจะเช็คเวอร์ชันใหม่ให้ทุกสัปดาห์อัตโนมัติ ถ้าเตรียมเพลงใหม่ไม่ได้ ให้กดอัปเดตตรงนี้แล้วเปิดแอปใหม่</p>
+            <div class="lic-meta" id="maintMeta"><div><span>กำลังตรวจสอบ…</span></div></div>
+            <div class="lic-actions"><button class="act" id="maintUpdate">⬆️ อัปเดตตัวโหลด YouTube เดี๋ยวนี้</button></div>
+            <p class="hint tiny" id="maintMsg"></p>
+          </div>
         </div>`;
+      loadMaintenance();
       $("#licActivate").onclick = async () => {
         const key = $("#licKey").value.trim(); if (!key) return;
         $("#licMsg").textContent = "กำลังตรวจสอบ…"; $("#licActivate").disabled = true;

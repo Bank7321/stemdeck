@@ -397,6 +397,25 @@ def _download_video_track(job: Job, url: str, job_dir: Path) -> None:
             f.unlink(missing_ok=True)
 
 
+_YT_BREAKAGE = (
+    "unable to extract", "signature", "nsig", "n challenge", "precondition check failed",
+    "requested format is not available", "http error 403", "player response", "failed to parse json",
+    "unsupported url", "this video is unavailable", "sign in to confirm",
+)
+
+
+def _attach_youtube_hint(exc: Exception) -> None:
+    """yt-dlp errors that usually mean YouTube changed something: point the user
+    at the one-click updater instead of showing a raw extractor error."""
+    text = str(exc).lower()
+    if getattr(exc, "tail", None):
+        return
+    if "sign in to confirm" in text or "not a bot" in text:
+        exc.tail = ["YouTube ขอให้ยืนยันตัวตน (bot check) — ลองใหม่อีกครั้งภายหลัง หรือเปลี่ยนเครือข่าย"]  # type: ignore[attr-defined]
+    elif any(k in text for k in _YT_BREAKAGE):
+        exc.tail = ["YouTube อาจเปลี่ยนระบบ — กด “อัปเดตตัวโหลด YouTube” ในหน้า 🔑 แล้วเปิดแอปใหม่ จากนั้นลองอีกครั้ง"]  # type: ignore[attr-defined]
+
+
 def download(job: Job, url: str, job_dir: Path) -> Path:
     url = normalize_youtube_url(url)
     logger.info("[%s] download starting: %s", job.id, url)
@@ -419,7 +438,13 @@ def download(job: Job, url: str, job_dir: Path) -> Path:
         ) as ydl:
             return ydl.extract_info(url, download=False) or {}
 
-    meta = _with_retries(job, _probe, what="metadata probe")
+    try:
+        meta = _with_retries(job, _probe, what="metadata probe")
+    except JobCancelled:
+        raise
+    except Exception as exc:
+        _attach_youtube_hint(exc)
+        raise
     duration = meta.get("duration") or 0
     if meta.get("is_live") or meta.get("live_status") in ("is_live", "is_upcoming") or not duration:
         exc = RuntimeError("Live stream or unknown duration -- cannot process")
@@ -470,7 +495,13 @@ def download(job: Job, url: str, job_dir: Path) -> Path:
         with YoutubeDL(ydl_opts) as ydl:
             return ydl.extract_info(url, download=True) or {}
 
-    info: dict = _with_retries(job, _fetch, what="download")
+    try:
+        info: dict = _with_retries(job, _fetch, what="download")
+    except JobCancelled:
+        raise
+    except Exception as exc:
+        _attach_youtube_hint(exc)
+        raise
 
     _set(
         job,
