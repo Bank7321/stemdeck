@@ -1361,6 +1361,54 @@
     draw(s);
   }
 
+  /* ------------------------------------------------------------ devices */
+  async function renderDevicesPage() {
+    setNav("devices"); spinner();
+    let timer = null;
+    const draw = (d, note = "") => {
+      if (!location.hash.startsWith("#/devices")) return;
+      const devList = (list, kind, icon) => list.length ? list.map((x) => `<button class="devrow ${x.current ? "current" : ""}" data-kind="${kind}" data-uid="${esc(x.uid)}">${icon} ${esc(x.name)} ${x.current ? "<span class='now'>กำลังใช้</span>" : ""}</button>`).join("") : `<p class="hint muted">ไม่พบอุปกรณ์</p>`;
+      const bt = d.bluetooth || {};
+      view.innerHTML = `
+        <div class="lic">
+          <div class="card-lic">
+            <h2>🔊 ลำโพง / เสียงออก</h2>
+            <p class="hint">เลือกอุปกรณ์ที่จะให้เสียงเพลงและไมค์ออก (รวมลำโพง Bluetooth ที่เชื่อมต่อแล้ว) — มีผลทั้งแอปและระบบ</p>
+            <div class="devlist">${devList(d.outputs || [], "output", "🔈")}</div>
+          </div>
+          <div class="card-lic" style="margin-top:18px">
+            <h2>🎙️ ไมโครโฟน / เสียงเข้า</h2>
+            <p class="hint">ไมค์ที่เลือกตรงนี้คือไมค์ที่แอปจะใช้ตอนเปิดสวิตช์ไมโครโฟน (ถ้าเปิดไมค์ค้างอยู่ ให้ปิดแล้วเปิดใหม่)</p>
+            <div class="devlist">${devList(d.inputs || [], "input", "🎤")}</div>
+          </div>
+          <div class="card-lic" style="margin-top:18px">
+            <h2>📶 Bluetooth</h2>
+            ${bt.available ? `
+              <p class="hint">อุปกรณ์ที่เคยจับคู่ไว้ — กดเพื่อเชื่อมต่อ/ตัดการเชื่อมต่อ เมื่อเชื่อมต่อแล้วจะโผล่ในรายการลำโพง/ไมค์ด้านบน</p>
+              <div class="devlist">${(bt.devices || []).length ? bt.devices.map((x) => `<button class="devrow ${x.connected ? "current" : ""}" data-bt="${esc(x.address)}" data-connected="${x.connected ? 1 : 0}">${x.connected ? "🟢" : "⚪️"} ${esc(x.name)} <span class="now">${x.connected ? "เชื่อมต่อแล้ว · กดเพื่อตัด" : "กดเพื่อเชื่อมต่อ"}</span></button>`).join("") : `<p class="hint muted">ยังไม่มีอุปกรณ์ที่จับคู่ไว้</p>`}</div>
+              <p class="hint tiny">Bluetooth ${bt.power ? "เปิดอยู่" : "ปิดอยู่"} · <button class="linkbtn" id="btPower">${bt.power ? "ปิด Bluetooth" : "เปิด Bluetooth"}</button></p>`
+              : `<div class="error-box">${esc(bt.reason || "ใช้ Bluetooth ไม่ได้")}</div>`}
+            <div class="lic-actions"><button class="act" id="btPair">➕ จับคู่อุปกรณ์ใหม่ (เปิดการตั้งค่า macOS)</button><button class="act" id="sndSettings">⚙️ การตั้งค่าเสียงของ macOS</button><button class="act" id="devRefresh">🔄 รีเฟรช</button></div>
+            <p class="hint tiny" id="devMsg">${esc(note)}</p>
+          </div>
+        </div>`;
+      const post = async (path, body, busyLabel) => {
+        $("#devMsg").textContent = busyLabel || "กำลังทำงาน…";
+        try { draw(await api.post(path, body), "เรียบร้อย"); } catch (e) { $("#devMsg").textContent = e.message; }
+      };
+      view.querySelectorAll(".devrow[data-uid]").forEach((b) => b.onclick = () => post(`/api/kara/devices/${b.dataset.kind}`, { uid: b.dataset.uid }, "กำลังเปลี่ยนอุปกรณ์…"));
+      view.querySelectorAll(".devrow[data-bt]").forEach((b) => b.onclick = () => post(`/api/kara/devices/bluetooth/${b.dataset.connected === "1" ? "disconnect" : "connect"}`, { address: b.dataset.bt }, b.dataset.connected === "1" ? "กำลังตัดการเชื่อมต่อ…" : "กำลังเชื่อมต่อ… (เปิดอุปกรณ์ไว้ด้วย)"));
+      const bp = $("#btPower"); if (bp) bp.onclick = () => post("/api/kara/devices/bluetooth/power", { on: !bt.power });
+      $("#btPair").onclick = () => api.post("/api/kara/devices/open-settings", {});
+      $("#sndSettings").onclick = () => api.post("/api/kara/devices/open-sound-settings", {});
+      $("#devRefresh").onclick = () => load("รีเฟรชแล้ว");
+    };
+    const load = async (note) => { try { draw(await api.get("/api/kara/devices"), note); } catch (e) { view.innerHTML = `<div class="empty">${esc(e.message)}</div>`; } };
+    await load();
+    timer = setInterval(() => { if (location.hash.startsWith("#/devices")) load(); else clearInterval(timer); }, 6000);
+    pageCleanup = () => clearInterval(timer);
+  }
+
   /* ------------------------------------------------------------- router */
   function route() {
     const h = location.hash || "#/";
@@ -1374,6 +1422,7 @@
     if (h.startsWith("#/library")) return renderLibrary();
     if (h.startsWith("#/queue")) return renderQueuePage();
     if (h.startsWith("#/license")) return renderLicensePage();
+    if (h.startsWith("#/devices")) return renderDevicesPage();
     $("#searchInput").value = "";
     return renderHome();
   }

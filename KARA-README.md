@@ -82,6 +82,11 @@ PORT=8765 ./run.sh start      # เปิด http://localhost:8765
 14. **โหมดเต็มจอเมื่อไม่ขยับเมาส์ (theater)** — เพลงกำลังเล่น + ไม่มี mouse/keyboard 5 วิ → `body.theater`: ซ่อน topbar/sidebar/แผง
     ซ่อน cursor วิดีโอ+เนื้อร้องเต็มหน้าต่าง; ขยับเมาส์/กดปุ่ม → กลับทันที (ไม่ทำงานตอน focus อยู่ในช่องพิมพ์)
 
+15. **อุปกรณ์เสียง / Bluetooth (macOS)** — หน้า `#/devices` (เมนู 🔊 เสียง): เลือกลำโพง/ไมค์ = เปลี่ยน **system default**
+    ด้วย `SwitchAudioSource` (เว็บวิวเลือกต่อแอปไม่ได้ และ YouTube iframe ก็ตาม system อยู่แล้ว); Bluetooth ที่จับคู่แล้ว
+    เชื่อมต่อ/ตัดด้วย `blueutil`; จับคู่ใหม่เปิดหน้า macOS Settings; ต้องการ `brew install switchaudio-osx blueutil`
+    และสิทธิ์ Bluetooth/ไมค์ของแอป (`desktop/src-tauri/Info.plist` ใส่ NSMicrophone/NSBluetooth usage description แล้ว)
+
 คีย์ลัด: `Space` เล่น/หยุด · `K` คาราโอเกะ · `←`/`→` ±5 วิ · `[`/`]` คีย์ · `-`/`=` ความเร็ว · `N` เพลงถัดไป · `M` ไมค์
 
 ## แอป desktop (Tauri) — macOS

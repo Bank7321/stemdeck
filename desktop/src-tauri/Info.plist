@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Merged into the app bundle by tauri-build. Without these usage strings macOS
+       silently denies the permission instead of asking. -->
+  <key>NSMicrophoneUsageDescription</key>
+  <string>KARA Play ใช้ไมโครโฟนเพื่อให้คุณร้องผ่านลำโพงพร้อมเอคโค่</string>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>KARA Play ใช้ Bluetooth เพื่อเชื่อมต่อลำโพงและไมโครโฟนไร้สาย</string>
+  <key>NSBluetoothPeripheralUsageDescription</key>
+  <string>KARA Play ใช้ Bluetooth เพื่อเชื่อมต่อลำโพงและไมโครโฟนไร้สาย</string>
+</dict>
+</plist>
