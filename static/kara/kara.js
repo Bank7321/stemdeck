@@ -724,7 +724,7 @@
     let offJobs = () => {}, onKey = null;
     pageCleanup = () => {
       watchToken++; // invalidates this page's pending awaits
-      offJobs(); clearInterval(syncTimer); clearInterval(uiTimer); clearTimeout(shiftNoteTimer); clearInterval(lyricTimer);
+      offJobs(); clearInterval(syncTimer); clearInterval(uiTimer); clearTimeout(shiftNoteTimer); clearInterval(lyricTimer); clearTimeout(asrPollTimer);
       if (onKey) document.removeEventListener("keydown", onKey);
       document.removeEventListener("kara:queue", drawQueue);
       ["kara:playlists", "kara:library", "kara:queue"].forEach((ev) => document.removeEventListener(ev, onLibEvt));
@@ -1046,6 +1046,26 @@
         lyrics = d.lyrics; lyricIdx = -2;
       } catch (_) { lyrics = null; }
       renderLyricsPanel(); applyLyricPos(); tickLyrics();
+      scheduleAsrPoll();
+    }
+    let asrPollTimer = null, asrPolls = 0;
+    function scheduleAsrPoll() {
+      clearTimeout(asrPollTimer);
+      const pending = lyrics ? (lyrics.asr === "pending" || lyrics.asr === "available") : (lyricsSearched && asrPolls < 3);
+      if (!pending || asrPolls > 48) return;
+      asrPollTimer = setTimeout(async () => {
+        asrPolls++;
+        try {
+          const d = await api.get(`/api/kara/lyrics/${brief.job_id}`);
+          if (!alive()) return;
+          const was = lyrics && lyrics.align && lyrics.align.method;
+          lyrics = d.lyrics;
+          const now = lyrics && lyrics.align && lyrics.align.method;
+          if (now !== was) { lyricIdx = -2; renderLyricsPanel(); applyLyricPos(); tickLyrics(); if (now === "asr" || now === "asr-direct") toast("🎙️ จับจังหวะเนื้อร้องจากเสียงร้องจริงแล้ว", "ok"); }
+          else if (lyrics && lyrics.asr !== "pending") renderLyricsPanel();
+        } catch (_) {}
+        scheduleAsrPoll();
+      }, 5000);
     }
     function applyLyricPos() {
       const ov = $("#lyricOverlay"), below = $("#lyricBelow"), wrap = $("#playerWrap");
@@ -1090,7 +1110,7 @@
       const off = lyrics ? (lyrics.offset || 0) : 0;
       const src = lyrics ? (lyrics.source === "manual" ? "พิมพ์เอง" : lyrics.source === "youtube" ? "YouTube auto-caption (AI ฟังเอง อาจมีคำผิด)" : `LRCLIB · ${esc(lyrics.track)}${lyrics.artist ? " – " + esc(lyrics.artist) : ""}`) : "";
       const al = lyrics && lyrics.align;
-      const alignNote = al ? (al.method === "captions" ? `จับจังหวะจาก caption ${al.anchors} จุด` : al.method === "envelope" ? `จับจังหวะจากรูปแบบเสียงร้อง (เลื่อน ${al.shift >= 0 ? "+" : ""}${al.shift} วิ)` : al.method === "captions-direct" ? "เวลาจาก caption" : "") + (al.snapped ? ` · ล็อกเข้าเสียงร้องจริง ${al.snapped}/${lyrics.lines.length} บรรทัด` : "") : "";
+      const alignNote = al ? (al.method === "asr" ? `🎙️ จับจังหวะจากเสียงร้องจริง (AI ฟัง) ${al.anchors} จุด` : al.method === "asr-direct" ? "🎙️ เนื้อร้องจาก AI ฟังเสียงร้อง (อาจมีคำผิด)" : al.method === "captions" ? `จับจังหวะจาก caption ${al.anchors} จุด` : al.method === "envelope" ? `จับจังหวะจากรูปแบบเสียงร้อง (เลื่อน ${al.shift >= 0 ? "+" : ""}${al.shift} วิ)` : al.method === "captions-direct" ? "เวลาจาก caption" : "") + (al.snapped ? ` · ล็อกเข้าเสียงร้องจริง ${al.snapped}/${lyrics.lines.length} บรรทัด` : "") + (lyrics.asr === "pending" ? " · ⏳ AI กำลังฟังเสียงร้องเพื่อจับจังหวะให้แม่นขึ้น…" : "") : (lyrics && lyrics.asr === "pending" ? "⏳ AI กำลังฟังเสียงร้อง…" : "");
       lp.innerHTML = `
         <div class="toggle-row">
           <div class="lbl">📝 เนื้อร้อง <small>${!lyricsSearched ? "กำลังค้นหาเนื้อเพลง…" : has ? (synced ? `พร้อมเวลา · ${src}${alignNote ? "<br>" + alignNote : ""}` : `ไม่มีเวลา (แสดงเป็นแผ่น) · ${src}`) : "ไม่พบเนื้อเพลงอัตโนมัติ — ค้นหาหรือวางเองได้"}</small></div>

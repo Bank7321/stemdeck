@@ -452,7 +452,100 @@ def snap_to_onsets(lines: list[dict], onsets: list[float], tol: float = 1.5) -> 
     return out, snapped
 
 
-def align_lines(lines: list[dict], job) -> dict:
+def phrase_anchors(lines: list[dict], phrases: list[dict], min_sim: float = 0.45) -> list[tuple[float, float]]:
+    """LRC line -> start time of the phrase(s) that sing it.
+
+    ASR/caption phrases are shorter than LRC lines (one line ~ 2-3 phrases), so a
+    line is matched against windows of 1..3 consecutive phrases and anchored to
+    the FIRST phrase of the best window. Monotonic with a bounded look-ahead, so
+    a repeated chorus line pairs with the occurrence in order, not the best
+    text match anywhere in the song."""
+    P = [p for p in phrases if (p.get("text") or "").strip()]
+    out: list[tuple[float, float]] = []
+    j = 0
+    for ln in lines:
+        text = ln["text"].strip()
+        if len(text) < 4 or j >= len(P):
+            continue
+        best, best_k, best_m = 0.0, -1, 0
+        for k in range(j, min(len(P), j + 8)):
+            for m in range(0, 3):
+                if k + m >= len(P):
+                    break
+                cand = "".join(P[x]["text"] for x in range(k, k + m + 1))
+                s = _sim(text, cand)
+                # prefer the earlier, shorter window when similarity ties (+ tiny bias)
+                s -= 0.01 * (k - j) + 0.005 * m
+                if s > best:
+                    best, best_k, best_m = s, k, m
+        if best_k >= 0 and best >= min_sim:
+            out.append((float(ln["t"]), float(P[best_k]["t"])))
+            j = best_k + best_m + 1
+    if len(out) < 3:
+        return []
+    import numpy as np
+
+    offs = np.array([v - l for l, v in out])
+    keep = []
+    for k in range(len(out)):
+        lo, hi = max(0, k - 3), min(len(out), k + 4)
+        if abs(offs[k] - np.median(offs[lo:hi])) <= 3.0:
+            keep.append(out[k])
+    return keep
+
+
+def asr_anchors(lines: list[dict], segments: list[dict]) -> list[tuple[float, float]]:
+    """LRC line -> time of the ASR phrase that sings it. Timing comes from the
+    actual vocal, so no lead/lag bias."""
+    return phrase_anchors(lines, [{"t": s["start"], "text": s["text"]} for s in segments if s.get("text")])
+
+
+def lines_from_asr(segments: list[dict]) -> list[dict]:
+    return [{"t": round(float(s["start"]), 2), "text": s["text"].strip()} for s in segments if s.get("text", "").strip()]
+
+
+def _from_asr(job, asr_doc: dict) -> dict | None:
+    lines = lines_from_asr(asr_doc.get("segments") or [])
+    if len(lines) < 4:
+        return None
+    return {
+        "source": "asr", "lrclib_id": None, "track": job.title or "", "artist": "",
+        "lines": lines, "plain": "\n".join(l["text"] for l in lines),
+        "offset": 0.0, "auto_offset": 0.0, "auto_confidence": None,
+        "align": {"method": "asr-direct", "anchors": len(lines), "snapped": 0, "shift": 0.0},
+        "asr": "done",
+    }
+
+
+def realign_with_asr(job_id: str, asr_doc: dict) -> None:
+    """Called when ASR finishes in the background: re-time the stored lyrics
+    from the real singing (or create lyrics from ASR if none were found)."""
+    from app.core.registry import get as registry_get
+
+    job = registry_get(job_id)
+    if job is None:
+        return
+    doc = _load(job_id)
+    if doc is None or doc.get("source") in ("manual", "cleared"):
+        return
+    base = doc.get("lines_lrc") or (doc.get("lines") if doc.get("source") == "lrclib" else None)
+    if base:
+        res = align_lines(base, job, asr_doc=asr_doc)
+        doc["lines_lrc"] = base
+        doc["lines"] = res["lines"]
+        doc["align"] = res["info"]
+        doc["offset"] = 0.0
+        doc["auto_offset"] = 0.0
+    elif not (doc.get("lines") or doc.get("plain")) or doc.get("source") == "youtube":
+        new = _from_asr(job, asr_doc)
+        if new is None:
+            return
+        doc = new
+    doc["asr"] = "done"
+    _save(job_id, doc)
+
+
+def align_lines(lines: list[dict], job, asr_doc: dict | None = None) -> dict:
     """Full alignment: LRC times -> video times. Returns the new lines plus
     diagnostics. Strategy, best first:
       1. caption anchors (piecewise) when YouTube has Thai captions
@@ -465,21 +558,34 @@ def align_lines(lines: list[dict], job) -> dict:
     mapped = lines
     vid = _video_id_of(job)
     anchors: list = []
-    if vid:
+    # 1. the real singing (Whisper on vocals.wav) -- best timing, no bias
+    from app.pipeline import asr as asr_mod
+
+    asr_doc = asr_doc or asr_mod.load(job.id)
+    if asr_doc:
+        anchors = asr_anchors(lines, asr_doc.get("segments") or [])
+        if len(anchors) >= 3:
+            mapped = map_with_anchors(lines, anchors)
+            info.update(method="asr", anchors=len(anchors), shift=round(float(np.median([v - l for l, v in anchors])), 2))
+    # 2. YouTube captions (lead the voice by ~0.9 s, fixed by the onset snap below)
+    if info["method"] == "none" and vid:
         try:
             caps = youtube_captions(vid)
-            anchors = caption_anchors(lines, caps)
+            anchors = phrase_anchors(lines, caps)
         except Exception as e:
             logger.info("captions for alignment unavailable (%s): %s", vid, e)
-    if len(anchors) >= 3:
-        mapped = map_with_anchors(lines, anchors)
-        info.update(method="captions", anchors=len(anchors), shift=round(float(np.median([v - l for l, v in anchors])), 2))
+        if len(anchors) >= 3:
+            mapped = map_with_anchors(lines, anchors)
+            info.update(method="captions", anchors=len(anchors), shift=round(float(np.median([v - l for l, v in anchors])), 2))
+    if info["method"] != "none":
+        pass
     else:
         off, conf = estimate_offset(stems_dir, lines)
         if off is not None:
             mapped = [{**ln, "t": round(max(0.0, ln["t"] + off), 2)} for ln in lines]
             info.update(method="envelope", shift=off, confidence=conf)
-    snapped_lines, n_snap = snap_to_onsets(mapped, vocal_onsets(stems_dir))
+    tol = 0.6 if info["method"] == "asr" else 1.5
+    snapped_lines, n_snap = snap_to_onsets(mapped, vocal_onsets(stems_dir), tol=tol)
     info["snapped"] = n_snap
     return {"lines": snapped_lines, "info": info}
 
@@ -529,9 +635,12 @@ def _load(job_id: str) -> dict | None:
 @router.get("/lyrics/{job_id}")
 async def get_lyrics(job_id: str) -> dict:
     job = _job_or_404(job_id)
+    from app.pipeline import asr as asr_mod
+
     doc = _load(job_id)
     if doc is not None and (doc.get("lines") or doc.get("plain") or doc.get("source") == "cleared"):
-        return {"lyrics": doc if doc.get("lines") or doc.get("plain") else None, "searched": True}
+        _ensure_asr(job, doc)
+        return {"lyrics": _with_asr_state(job_id, doc) if doc.get("lines") or doc.get("plain") else None, "searched": True}
     if job.status != "done":
         return {"lyrics": None, "searched": False}
     cand = await asyncio.to_thread(auto_pick, job.title or "")
@@ -539,11 +648,43 @@ async def get_lyrics(job_id: str) -> dict:
         doc = await asyncio.to_thread(_build, cand, job_id)
     else:
         doc = await asyncio.to_thread(_from_captions, job)
+        if doc is None:
+            cached = asr_mod.load(job_id)
+            if cached:
+                doc = _from_asr(job, cached)
     if doc is None:
-        _save(job_id, {"source": "none", "lines": [], "plain": "", "offset": 0.0})
-        return {"lyrics": None, "searched": True}
+        doc = {"source": "none", "lines": [], "plain": "", "offset": 0.0}
+        _save(job_id, doc)
+        _ensure_asr(job, doc)
+        return {"lyrics": None, "searched": True, "asr": _asr_state(job_id)}
     _save(job_id, doc)
-    return {"lyrics": doc, "searched": True}
+    _ensure_asr(job, doc)
+    return {"lyrics": _with_asr_state(job_id, doc), "searched": True}
+
+
+def _asr_state(job_id: str) -> str:
+    from app.pipeline import asr as asr_mod
+
+    if asr_mod.load(job_id) is not None:
+        return "done"
+    if asr_mod.is_running(job_id):
+        return "pending"
+    return "available" if asr_mod.available() else "unavailable"
+
+
+def _with_asr_state(job_id: str, doc: dict) -> dict:
+    return {**doc, "asr": _asr_state(job_id)}
+
+
+def _ensure_asr(job, doc: dict) -> None:
+    """Start background transcription once per job; re-align when it lands."""
+    from app.pipeline import asr as asr_mod
+
+    if doc.get("source") in ("manual", "cleared"):
+        return
+    if doc.get("align", {}).get("method") in ("asr", "asr-direct"):
+        return
+    asr_mod.start_background(job.id, on_done=realign_with_asr)
 
 
 @router.get("/lyrics/{job_id}/search")
@@ -624,12 +765,16 @@ def prefetch_for_job(job_id: str, title: str) -> None:
     try:
         if _lyrics_path(job_id).is_file():
             return
+        from app.pipeline import asr as asr_mod
+
         cand = auto_pick(title or "")
-        if cand is not None:
-            _save(job_id, _build(cand, job_id))
-            return
         job = registry_get(job_id)
-        doc = _from_captions(job) if job is not None else None
-        _save(job_id, doc or {"source": "none", "lines": [], "plain": "", "offset": 0.0})
+        if cand is not None:
+            doc = _build(cand, job_id)
+        else:
+            doc = (_from_captions(job) if job is not None else None) or {"source": "none", "lines": [], "plain": "", "offset": 0.0}
+        _save(job_id, doc)
+        if job is not None:
+            asr_mod.start_background(job_id, on_done=realign_with_asr)
     except Exception:
         logger.warning("lyrics prefetch failed for %s", job_id, exc_info=True)

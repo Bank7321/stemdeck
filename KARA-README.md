@@ -66,7 +66,13 @@ PORT=8765 ./run.sh start      # เปิด http://localhost:8765
     แล้วโชว์นำหน้า 0.15 วิ (`LEAD`) — ตรวจแล้ว onset ตรงกับเสียงจริง (caption ของ YouTube นำหน้าเสียง ~0.9 วิ
     อย่าใช้เป็น ground truth ตรง ๆ) เก็บ `lines` = เวลาในคลิป, `lines_lrc` = เวลาเดิม, `align` = วิธี/สถิติ;
     `offset` หลังจากนี้คือค่าที่ user เลื่อนเองเท่านั้น
-    *เฟส 2 (ยังไม่ทำ):* Whisper ไทยถอดจาก vocals.wav; ไฮไลต์คำต่อคำ
+    **เฟส 2 (ทำแล้ว 23 ส.ค. 2026) — `app/pipeline/asr.py`**: Whisper large-v3-turbo ผ่าน **MLX** (Apple Silicon) ถอดเสียงจาก
+    vocals.wav (~35 วิ/เพลง บน M4 Max) เก็บ `jobs/<id>/asr.json` (มี word timestamps ไว้ทำไฮไลต์คำต่อคำ); รันเป็น
+    background thread หลัง job เสร็จ/ตอนเปิดเพลง แล้ว `realign_with_asr()` จับจังหวะใหม่: `phrase_anchors()` จับคู่บรรทัด LRC
+    กับหน้าต่าง 1–3 วลี ASR (monotonic + look-ahead) ยึดเวลาวลีแรก → ลำดับความน่าเชื่อถือ asr > captions > envelope;
+    ไม่มี LRC/caption → ใช้ข้อความ ASR เป็นเนื้อร้องเลย (source `asr`); frontend poll ทุก 5 วิ ระหว่าง `asr: pending`
+    mlx-whisper อยู่ใน pyproject (marker darwin/arm64) → อยู่ใน runtime pack รุ่นถัดไป; เครื่องที่ไม่มี MLX ใช้วิธีเดิมอัตโนมัติ
+    *ยังไม่ทำ:* ไฮไลต์คำต่อคำ, Windows (faster-whisper/CPU)
 
 13. **คลังเพลง + เพลย์ลิสต์** — หน้า `#/library` มี rail ซ้าย (ทุกเพลง / เพลย์ลิสต์ / สร้างใหม่) รายการแถวละเพลง
     ปุ่ม ▶ เล่นเลย · ➕ คิว · 📂 เพิ่มลงเพลย์ลิสต์ · － เอาออกจากเพลย์ลิสต์ · 🗑 ลบออกจากคลัง (DELETE /api/jobs)

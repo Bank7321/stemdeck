@@ -58,6 +58,8 @@ dependencies = [
     # FastAPI multipart/form-data (file uploads) unconditionally require
     # python-multipart — it is not an optional extra.
     "python-multipart>=0.0.9",
+    # KARA: Whisper on the isolated vocal for lyric timing / fallback lyrics (Apple Silicon only).
+    "mlx-whisper>=0.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
     # CVE-2026-44431 / CVE-2026-44432: sensitive header forwarding and
     # decompression-bomb bypass fixed in 2.7.0. urllib3 is a transitive
     # dep via requests; pin floor to pull in the fix.
