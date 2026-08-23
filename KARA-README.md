@@ -72,6 +72,8 @@ PORT=8765 ./run.sh start      # เปิด http://localhost:8765
     กับหน้าต่าง 1–3 วลี ASR (monotonic + look-ahead) ยึดเวลาวลีแรก → ลำดับความน่าเชื่อถือ asr > captions > envelope;
     ไม่มี LRC/caption → ใช้ข้อความ ASR เป็นเนื้อร้องเลย (source `asr`); frontend poll ทุก 5 วิ ระหว่าง `asr: pending`
     mlx-whisper อยู่ใน pyproject (marker darwin/arm64) → อยู่ใน runtime pack รุ่นถัดไป; เครื่องที่ไม่มี MLX ใช้วิธีเดิมอัตโนมัติ
+    ภาษา: `guess_language()` ดูสคริปต์ของเนื้อเพลงที่มี (ไทย ≥30% → th, ละติน ≥80% → en, อื่น ๆ → Whisper เดาเอง) — ทดสอบ
+    Daddy Cool: en, 23 segments/10 วิ, anchors 6 (โชว์สดร้องต่างจาก LRC) ; `_ngrams` ตัดช่องว่าง/เครื่องหมาย + lower()
     *ยังไม่ทำ:* ไฮไลต์คำต่อคำ, Windows (faster-whisper/CPU)
 
 13. **คลังเพลง + เพลย์ลิสต์** — หน้า `#/library` มี rail ซ้าย (ทุกเพลง / เพลย์ลิสต์ / สร้างใหม่) รายการแถวละเพลง

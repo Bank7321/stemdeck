@@ -311,7 +311,7 @@ def _from_captions(job) -> dict | None:
 
 # ------------------------------------------------ alignment (phase 1.5)
 def _ngrams(s: str, n: int = 3) -> set[str]:
-    s = re.sub(r"\s+", "", s)
+    s = re.sub(r"[\s'’,.!?\-]+", "", s).lower()
     return {s[i : i + n] for i in range(max(0, len(s) - n + 1))}
 
 

@@ -55,11 +55,45 @@ def is_running(job_id: str) -> bool:
         return job_id in _running
 
 
-def transcribe(job_id: str, language: str = "th") -> dict | None:
+def guess_language(job_id: str) -> str | None:
+    """Language for Whisper from the script of the lyrics we already have
+    (LRCLIB/captions); None = let Whisper auto-detect (songs in other languages,
+    or no lyrics yet)."""
+    try:
+        p = JOBS_DIR / job_id / "lyrics.json"
+        if p.is_file():
+            doc = json.loads(p.read_text(encoding="utf-8"))
+            text = " ".join(l.get("text", "") for l in doc.get("lines") or []) or doc.get("plain") or ""
+            letters = [c for c in text if c.isalpha()]
+            if len(letters) >= 40:
+                thai = sum(1 for c in letters if "\u0e00" <= c <= "\u0e7f") / len(letters)
+                latin = sum(1 for c in letters if c.isascii()) / len(letters)
+                if thai >= 0.3:
+                    return "th"
+                if latin >= 0.8:
+                    return "en"
+                return None
+    except Exception:
+        pass
+    # no lyrics to go by: Thai title -> th, otherwise auto-detect
+    try:
+        from app.core.registry import get as registry_get
+
+        title = (registry_get(job_id).title or "")
+        if any("\u0e00" <= c <= "\u0e7f" for c in title):
+            return "th"
+    except Exception:
+        pass
+    return None
+
+
+def transcribe(job_id: str, language: str | None = "auto") -> dict | None:
     """Blocking. Returns the cached/new result or None when unavailable/failed."""
     cached = load(job_id)
     if cached is not None:
         return cached
+    if language == "auto":
+        language = guess_language(job_id)
     vocals = JOBS_DIR / job_id / "stems" / "vocals.wav"
     if not vocals.is_file() or not available():
         return None
@@ -70,10 +104,11 @@ def transcribe(job_id: str, language: str = "th") -> dict | None:
     try:
         import mlx_whisper
 
+        logger.info("[%s] asr language=%s", job_id, language or "auto-detect")
         res = mlx_whisper.transcribe(
             str(vocals),
             path_or_hf_repo=MODEL,
-            language=language,
+            language=language,  # None -> Whisper auto-detect
             word_timestamps=True,
             condition_on_previous_text=False,
             temperature=0.0,
