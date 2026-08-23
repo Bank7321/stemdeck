@@ -174,6 +174,11 @@
     add(card) {
       if (this.has(card.video_id)) return false;
       if (card.duration && card.duration > maxDuration) { toast(`⏱ คลิปนี้ยาว ${fmtDur(card.duration)} เกินกำหนด ${Math.round(maxDuration / 60)} นาที เพิ่มเข้าคิวไม่ได้`, "err"); return false; }
+      if (party.on && !party.mirroring) {
+        api.post("/api/kara/party/add", { video_id: card.video_id, title: card.title, thumbnail: card.thumbnail, duration: card.duration, channel: card.channel || "", by: party.state.host_name })
+          .then((s) => party.apply(s)).catch((e) => toast(`ต่อคิวไม่ได้: ${esc(e.message)}`, "err"));
+        return true;
+      }
       this.items.push({ video_id: card.video_id, title: card.title, thumbnail: card.thumbnail, duration: card.duration, channel: card.channel || "" });
       this.save();
       // Pre-process so it's ready by the time it comes up.
@@ -181,13 +186,18 @@
       if (!b || b.status === "error") jobs.prepare(card).catch((e) => toast(`เตรียมเพลงในคิวไม่ได้: ${esc(e.message)}`, "err"));
       return true;
     },
-    remove(vid) { this.items = this.items.filter((c) => c.video_id !== vid); this.save(); },
+    _pid(vid) { const it = this.items.find((c) => c.video_id === vid); return it && it.pid; },
+    remove(vid) {
+      if (party.on && !party.mirroring) { const id = this._pid(vid); if (id) api.post("/api/kara/party/remove", { id }).then((s) => party.apply(s)).catch(() => {}); return; }
+      this.items = this.items.filter((c) => c.video_id !== vid); this.save();
+    },
     move(vid, dir) {
+      if (party.on && !party.mirroring) { const id = this._pid(vid); if (id) api.post("/api/kara/party/move", { id, dir }).then((s) => party.apply(s)).catch(() => {}); return; }
       const i = this.items.findIndex((c) => c.video_id === vid); const j = i + dir;
       if (i < 0 || j < 0 || j >= this.items.length) return;
       [this.items[i], this.items[j]] = [this.items[j], this.items[i]]; this.save();
     },
-    clear() { this.items = []; this.save(); },
+    clear() { if (party.on && !party.mirroring) { api.post("/api/kara/party/clear", {}).then((s) => party.apply(s)).catch(() => {}); return; } this.items = []; this.save(); },
     /** Pop the next song (skipping `exceptVid`), or null. */
     shift(exceptVid) {
       const i = this.items.findIndex((c) => c.video_id !== exceptVid);
@@ -261,6 +271,32 @@
     });
     setTimeout(() => document.addEventListener("click", () => m.remove(), { once: true }), 0);
   }
+
+  /* ------------------------------------------------------------- party */
+  const party = {
+    on: false, state: null, polling: false, mirroring: false,
+    async refresh() { try { this.apply(await api.get("/api/kara/party/state")); } catch (_) {} return this.state; },
+    apply(s) {
+      this.state = s; this.on = !!s.on;
+      if (this.on) {
+        this.mirroring = true;
+        queue.items = s.queue.map((q) => ({ video_id: q.video_id, title: q.title, thumbnail: q.thumbnail, duration: q.duration, channel: q.channel || "", by: q.by, pid: q.id }));
+        queue.save();
+        this.mirroring = false;
+      }
+      const nav = $("#partyNav"); if (nav) { nav.textContent = this.on ? `🎉 ปาร์ตี้ · ${s.queue.length}` : "🎉 ปาร์ตี้"; nav.classList.toggle("warn", this.on); }
+      document.dispatchEvent(new CustomEvent("kara:party"));
+    },
+    async startPolling() {
+      if (this.polling) return; this.polling = true;
+      while (this.polling) {
+        try { const since = this.state ? this.state.version : -1; this.apply(await api.get(`/api/kara/party/state?since=${since}`)); }
+        catch (_) { await new Promise((r) => setTimeout(r, 3000)); }
+      }
+    },
+    async setOn(on, hostName) { this.apply(await api.post("/api/kara/party/on", { on, host_name: hostName || undefined })); },
+    async now(video_id, title) { if (this.on) { try { this.apply(await api.post("/api/kara/party/now", { video_id, title })); } catch (_) {} } },
+  };
 
   function updateQueueBadge() {
     const el = $("#queueBadge"); el.hidden = !queue.items.length; el.textContent = queue.items.length;
@@ -427,7 +463,7 @@
       return `<div class="qitem ${c.video_id === currentVid ? "now" : ""}" data-vid="${c.video_id}">
         <span class="qn">${i + 1}</span>
         <img src="${esc(c.thumbnail || `https://i.ytimg.com/vi/${c.video_id}/default.jpg`)}" alt="" />
-        <a class="qtitle" href="#/watch/${c.video_id}">${esc(c.title)}<br>${st} <small>${fmtDur(c.duration)}</small></a>
+        <a class="qtitle" href="#/watch/${c.video_id}">${esc(c.title)}<br>${st} <small>${fmtDur(c.duration)}${c.by ? " · 👤 " + esc(c.by) : ""}</small></a>
         <span class="qbtns"><button data-act="up" title="เลื่อนขึ้น">↑</button><button data-act="down" title="เลื่อนลง">↓</button><button data-act="rm" title="เอาออก">✕</button></span>
       </div>`;
     }).join("") + `</div>
@@ -1377,6 +1413,7 @@
 
     if (!brief) { try { brief = (await api.get(`/api/kara/lookup/${vid}`)).job; if (brief) jobs.set(brief); } catch (_) {} }
     if (!alive()) return;
+    party.now(vid, $("#wTitle").textContent || title0);
     renderPanel();
     if (brief && brief.status === "done") onDone();
 
@@ -1546,6 +1583,41 @@
     pageCleanup = () => clearInterval(timer);
   }
 
+  /* --------------------------------------------------------- party page */
+  async function renderPartyPage() {
+    setNav("party"); spinner();
+    await party.refresh();
+    const draw = async () => {
+      if (!location.hash.startsWith("#/party")) return;
+      const s = party.state || {};
+      let url = s.lan_url;
+      if (!url) { try { const st = await api.get("/api/settings"); if (st.lan_addresses && st.lan_addresses[0]) url = st.lan_addresses[0] + "/remote/"; } catch (_) {} }
+      view.innerHTML = `
+        <div class="lic">
+          <div class="card-lic">
+            <div class="toggle-row">
+              <div class="lbl" style="font-size:20px">🎉 โหมดปาร์ตี้ <small>${s.on ? "เปิดอยู่ — เพื่อนสแกน QR แล้วต่อคิวจากมือถือได้เลย" : "ให้เพื่อน ๆ ในวง Wi-Fi เดียวกันค้นหาและต่อคิวเพลงจากมือถือ"}</small></div>
+              <button class="switch ${s.on ? "on" : ""}" id="partySwitch" aria-label="เปิด/ปิดปาร์ตี้"></button>
+            </div>
+            <div class="lic-form" style="margin-top:14px"><label>ชื่อเจ้าบ้าน (แสดงข้างเพลงที่คุณต่อคิวเอง)</label><div class="row"><input id="hostName" value="${esc(s.host_name || "")}" style="text-transform:none;font-family:inherit;letter-spacing:0" /><button class="act" id="hostSave">บันทึก</button></div></div>
+            ${s.on ? `
+            <div class="party-qr">
+              ${url ? `<img src="/api/qr?url=${encodeURIComponent(url)}" alt="QR" /><div><div class="hint">เพื่อนเปิดกล้องมือถือสแกน หรือพิมพ์ที่อยู่นี้ในเบราว์เซอร์ (ต้องอยู่ Wi-Fi เดียวกัน)</div><div class="url">${esc(url)}</div><p class="hint tiny">ไม่ต้องติดตั้งแอป · เพื่อนตั้งชื่อตัวเอง → หาเพลง → ต่อคิว เพลงจะถูกเตรียมล่วงหน้าให้ทันที · ลบได้เฉพาะเพลงของตัวเอง</p></div>` : `<div class="error-box">หา IP ในวง Wi-Fi ไม่เจอ — ตรวจว่าเครื่องต่อ Wi-Fi อยู่</div>`}
+            </div>
+            <div class="lic-meta"><div><span>เพลงในคิว</span><b>${(s.queue || []).length}</b></div><div><span>คนที่ต่อคิวแล้ว</span><b>${(s.guests || []).join(", ") || "—"}</b></div><div><span>กำลังร้อง</span><b>${s.now ? esc(s.now.title) : "—"}</b></div></div>
+            <div class="qwrap" style="margin-top:14px">${queueListHTML(null)}</div>` : ""}
+          </div>
+        </div>`;
+      $("#partySwitch").onclick = async () => { try { await party.setOn(!party.on, $("#hostName").value.trim()); toast(party.on ? "🎉 เปิดปาร์ตี้แล้ว — ให้เพื่อนสแกน QR ได้เลย" : "ปิดปาร์ตี้แล้ว"); } catch (e) { toast(e.message, "err"); } draw(); };
+      $("#hostSave").onclick = async () => { try { await party.setOn(party.on, $("#hostName").value.trim()); toast("บันทึกชื่อแล้ว"); } catch (e) { toast(e.message, "err"); } };
+      bindQueueList(view);
+    };
+    await draw();
+    const onEvt = () => draw();
+    document.addEventListener("kara:party", onEvt); document.addEventListener("kara:queue", onEvt);
+    pageCleanup = () => { document.removeEventListener("kara:party", onEvt); document.removeEventListener("kara:queue", onEvt); };
+  }
+
   /* ------------------------------------------------------------- router */
   function route() {
     const h = location.hash || "#/";
@@ -1560,6 +1632,7 @@
     if (h.startsWith("#/queue")) return renderQueuePage();
     if (h.startsWith("#/license")) return renderLicensePage();
     if (h.startsWith("#/devices")) return renderDevicesPage();
+    if (h.startsWith("#/party")) return renderPartyPage();
     $("#searchInput").value = "";
     return renderHome();
   }
@@ -1574,6 +1647,7 @@
   };
 
   queue.load(); playlists.load(); updateQueueBadge(); refreshLicense();
+  party.refresh().then(() => party.startPolling());
   jobs.loadLibrary().catch(() => {}).finally(() => {
     route();
     // Songs waiting in the queue must end up ready: re-submit any whose job is missing or failed.

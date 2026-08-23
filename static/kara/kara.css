@@ -417,3 +417,9 @@ body.theater .kara-seg { display: none !important; }
 .note-strip .score b { font-size: 18px; color: #ffe16a; }
 .note-strip .score .as { color: #7fb0ff; font-weight: 700; margin-left: 6px; }
 body.theater .note-strip { width: min(100vw, calc((100vh - 190px) * 16 / 9)); }
+
+/* ---------- party ---------- */
+.party-qr { display: grid; grid-template-columns: 220px 1fr; gap: 20px; align-items: center; margin-top: 18px; padding: 16px; background: var(--bg); border-radius: 14px; border: 1px solid var(--line); }
+.party-qr img { width: 220px; height: 220px; border-radius: 12px; background: #fff; }
+.party-qr .url { font-family: ui-monospace, Menlo, monospace; font-size: 20px; font-weight: 700; margin: 8px 0; word-break: break-all; }
+@media (max-width: 640px) { .party-qr { grid-template-columns: 1fr; } }

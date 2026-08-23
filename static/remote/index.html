@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#ff3d5a" />
+  <title>KARA Play — ต่อคิวเพลง</title>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/remote/remote.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="brand">🎤 KARA Play <small>ปาร์ตี้</small></div>
+    <button class="who" id="whoBtn">👤 <span id="whoName">ตั้งชื่อ</span></button>
+  </header>
+
+  <section class="now" id="nowBox"></section>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="search">🔎 หาเพลง</button>
+    <button class="tab" data-tab="queue">📋 คิว <span class="pill" id="qCount">0</span></button>
+  </nav>
+
+  <main>
+    <section id="tab-search" class="pane active">
+      <form id="sform" class="sform" autocomplete="off">
+        <input id="q" type="search" placeholder="ชื่อเพลง หรือ ศิลปิน" enterkeyhint="search" />
+        <button type="submit">ค้นหา</button>
+      </form>
+      <div id="results" class="list"><p class="hint">พิมพ์ชื่อเพลงที่อยากร้อง แล้วกด “ต่อคิว” — เพลงจะถูกเตรียมไว้ล่วงหน้าให้เลย</p></div>
+    </section>
+    <section id="tab-queue" class="pane">
+      <div id="queue" class="list"></div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+  <dialog id="nameDlg"><form method="dialog"><h3>ชื่อของคุณ</h3><p class="hint">จะแสดงข้างเพลงที่คุณต่อคิว</p><input id="nameInput" maxlength="40" placeholder="เช่น แบงค์" autofocus /><menu><button value="ok">ตกลง</button></menu></form></dialog>
+  <script src="/remote/remote.js" defer></script>
+</body>
+</html>

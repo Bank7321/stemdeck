@@ -9,6 +9,7 @@ from app.api.devices import router as devices_router
 from app.api.karaoke import router as kara_router
 from app.api.license import router as license_router
 from app.api.lyrics import router as lyrics_router
+from app.api.party import router as party_router
 from app.api.playlist import router as playlist_router
 from app.api.qr import router as qr_router
 from app.api.queue import router as queue_router
@@ -26,3 +27,4 @@ router.include_router(kara_router, prefix="/kara", tags=["kara"])
 router.include_router(lyrics_router, prefix="/kara", tags=["kara-lyrics"])
 router.include_router(license_router, prefix="/kara/license", tags=["kara-license"])
 router.include_router(devices_router, prefix="/kara/devices", tags=["kara-devices"])
+router.include_router(party_router, prefix="/kara/party", tags=["kara-party"])
