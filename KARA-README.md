@@ -87,6 +87,14 @@ PORT=8765 ./run.sh start      # เปิด http://localhost:8765
     เชื่อมต่อ/ตัดด้วย `blueutil`; จับคู่ใหม่เปิดหน้า macOS Settings; ต้องการ `brew install switchaudio-osx blueutil`
     และสิทธิ์ Bluetooth/ไมค์ของแอป (`desktop/src-tauri/Info.plist` ใส่ NSMicrophone/NSBluetooth usage description แล้ว)
 
+16. **ช่วยร้อง / แถบโน้ต / คะแนน** — `app/pipeline/melody.py` pYIN บน vocals.wav (hop 10ms, ~45 วิ/เพลง, background)
+    → `melody.json`; `static/kara/pitch-worklet.js` (AudioWorklet บนไมค์): YIN ตรวจ pitch ทุก 1024 samples + pitch shifter
+    แบบ 2 grain delay-line (~35ms) ดึงเสียงเข้าหา "โน้ตที่นักร้องต้นฉบับร้องอยู่ ณ เวลานั้น" (octave-fold เข้าช่วงเสียงผู้ร้อง,
+    clamp ±4 semitone, strength 20–100%, glide) + shift ตามคีย์ที่ตั้ง; main thread ส่ง time/shift ทุก 200ms;
+    แถบโน้ตใต้วิดีโอ (canvas: โน้ตต้นฉบับฟ้า, เสียงผู้ร้องเหลือง, เส้นแดง=ตอนนี้) + คะแนน % ตรงโน้ต (±50 cents, นับเฉพาะตอนเล่น);
+    สวิตช์ในแผงไมค์: 🎯 ช่วยร้อง on/off, ความแรง, 🎼 แถบโน้ต; `mic.testTone = 440` ก่อนเปิดไมค์ = ทดสอบด้วยเสียงสังเคราะห์
+    ข้อจำกัด: หน่วงรวม ~60–90ms ใช้หูฟังดีสุด, ไมค์ Bluetooth หน่วง 0.2–0.4 วิ ไม่เหมาะ
+
 คีย์ลัด: `Space` เล่น/หยุด · `K` คาราโอเกะ · `←`/`→` ±5 วิ · `[`/`]` คีย์ · `-`/`=` ความเร็ว · `N` เพลงถัดไป · `M` ไมค์
 
 ## แอป desktop (Tauri) — macOS
