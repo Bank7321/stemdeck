@@ -33,10 +33,24 @@ logger = logging.getLogger("stemdeck.kara.license")
 # Public half of the server keypair (KARA-web/config.php 'sign_public_key').
 PUBLIC_KEY_B64 = os.environ.get("KARA_LICENSE_PUBKEY", "s2AL+Dh0brbUnZRPB11oedAQtYaW4icF5KGD8fVUOT4=")
 LICENSE_SERVER = os.environ.get("KARA_LICENSE_URL", "https://kara-play.com").rstrip("/")
-GRACE_SECONDS = 7 * 24 * 3600  # keep working this long past token expiry when offline
+# Keep working this long past token expiry when the license server is
+# unreachable. The token is Ed25519-signed and machine-bound, and plan expiry
+# (_plan_expired) is enforced separately from the signed expires_at -- so a
+# long offline grace only delays seat-transfer/revocation enforcement, it
+# cannot extend an expired plan. 7 days proved too short in practice: a
+# license-server outage longer than that bricks every installed app.
+GRACE_SECONDS = int(os.environ.get("KARA_LICENSE_GRACE_DAYS", "60")) * 24 * 3600
 HEARTBEAT_EVERY = 12 * 3600
 TRIAL_SONGS = 3
 _SALT = b"kara-machine-v1"
+
+# kara-play.com is registered but nothing is deployed there yet -- every call
+# to it fails by definition, not as a transient outage. Until production is
+# actually live, license/trial checks must never depend on it: no request is
+# attempted (see _post below) and processing is always allowed from local
+# state alone. Set KARA_LICENSE_LOCAL_DEV=0 once the server is deployed for
+# real to re-enable normal online enforcement.
+LOCAL_DEV = os.environ.get("KARA_LICENSE_LOCAL_DEV", "1") not in ("0", "false", "False")
 
 _state_path = DATA_DIR / "license.json"
 _lock = threading.Lock()
@@ -147,6 +161,8 @@ def _plan_expired(payload: dict) -> bool:
 
 # ------------------------------------------------------------ server calls
 def _post(path: str, body: dict, timeout: float = 10) -> tuple[int, dict]:
+    if LOCAL_DEV:
+        return 0, {"ok": False, "code": "local_dev", "message": "โหมดพัฒนาในเครื่อง — ยังไม่ได้ deploy เซิร์ฟเวอร์ license"}
     req = urllib.request.Request(
         f"{LICENSE_SERVER}/api/{path}",
         data=json.dumps(body).encode(),
@@ -244,6 +260,8 @@ def _sync_trial(use: bool) -> int | None:
 
 
 def consume_trial_song() -> None:
+    if LOCAL_DEV:
+        return
     with _lock:
         st = _load()
         st["trial_used"] = trial_used() + 1
@@ -264,7 +282,10 @@ def status_dict() -> dict:
     token = st.get("token")
     valid = False
     reason = None
-    if token and payload and verify_token(token):
+    if LOCAL_DEV:
+        valid = True
+        reason = "local_dev"
+    elif token and payload and verify_token(token):
         if _plan_expired(payload):
             reason = "expired"
         elif payload["exp"] > time.time():
@@ -294,9 +315,37 @@ def status_dict() -> dict:
     }
 
 
+_hb_flight_lock = threading.Lock()
+_hb_thread: threading.Thread | None = None
+
+
+def _kick_heartbeat() -> None:
+    """Run a due heartbeat in the background (single-flight).
+
+    can_process() used to call heartbeat() inline, so every prepare paid the
+    network round-trip whenever one was due -- and when the license server was
+    unreachable (dead DNS, slow resolver) that stalled the prepare path for up
+    to the full request timeout. The signed token already answers "licensed?"
+    offline; the heartbeat only refreshes it, so it never needs to block."""
+    global _hb_thread
+    if LOCAL_DEV:
+        return
+    st = _load()
+    if not st.get("key"):
+        return
+    if time.time() - float(st.get("last_ok") or 0) < HEARTBEAT_EVERY:
+        return
+    with _hb_flight_lock:
+        if _hb_thread is not None and _hb_thread.is_alive():
+            return
+        _hb_thread = threading.Thread(target=heartbeat, name="kara-license-heartbeat", daemon=True)
+        _hb_thread.start()
+
+
 def can_process() -> tuple[bool, dict]:
     """(allowed, status). Allowed when licensed, or trial songs remain."""
-    s = heartbeat()  # cheap unless due
+    _kick_heartbeat()  # renew in the background; never blocks the prepare path
+    s = status_dict()
     if s["licensed"]:
         return True, s
     # Unlicensed: the server's trial count is authoritative (a reinstall wipes the
