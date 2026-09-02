@@ -872,10 +872,16 @@
     if (YT) {
       player = new YT.Player("yt", {
         videoId: vid, width: "100%", height: "100%",
-        playerVars: { rel: 0, modestbranding: 1, playsinline: 1, origin: location.origin, enablejsapi: 1 },
+        // autoplay=1 when arriving from an auto-advance so the embed starts on load; the
+        // webview only lets *muted* playback start without a user gesture, so mute below.
+        playerVars: { rel: 0, modestbranding: 1, playsinline: 1, origin: location.origin, enablejsapi: 1, autoplay: wantAutoplay ? 1 : 0 },
         events: {
+          // Auto-advance calls playVideo() outside any click, which the webview's autoplay
+          // policy blocks for audible media -- the next song would load and sit paused at
+          // 0:00. Start it muted (always allowed); onDone() enables karaoke, which keeps the
+          // YouTube video muted anyway and plays the real audio from the separated stems.
           onReady: () => { if (!alive()) return; playerOk = true; $("#transport").hidden = false; updateDur(); applyYtVolume();
-            hideYtCaptions(); setTimeout(hideYtCaptions, 1500); if (wantAutoplay) { try { player.playVideo(); } catch (_) {} } },
+            hideYtCaptions(); setTimeout(hideYtCaptions, 1500); if (wantAutoplay) { try { player.mute(); player.playVideo(); } catch (_) {} } },
           onError: (e) => { if ([101, 150, 100, 2].includes(e.data)) goAudioOnly(); },
           onStateChange: (e) => onYTState(e.data),
         },
