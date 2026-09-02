@@ -786,6 +786,13 @@
     engine.vocal = prefs.vocal; engine.music = prefs.music; engine.pitch = prefs.pitch; engine.tempo = prefs.tempo; engine.normOn = prefs.norm;
     let player = null, playerOk = false, audioOnly = false, karaOn = false, syncTimer = null, uiTimer = null;
     let seeking = false, ended = false, shiftNoteTimer = null;
+    // Auto-advance / queue-click arrives here wanting the next song to just play. A single
+    // playVideo() in onReady is unreliable: some webviews (and YouTube's own embed) leave the
+    // player sitting "cued" at 0:00 and drop that first call, so the song looks loaded but
+    // never starts. Keep nudging it until it actually reaches PLAYING (bounded so a genuinely
+    // blocked player doesn't spin forever).
+    let pendingAutoplay = wantAutoplay, autoplayKicks = 0;
+    const kickAutoplay = () => { if (!pendingAutoplay || !playerOk) return; autoplayKicks++; try { player.mute(); player.playVideo(); } catch (_) {} };
     let lyrics = null, lyricsSearched = false, lyricIdx = -2, lyricTimer = null;
     window.__kara = { engine, mic, queue, get player() { return player; }, get karaOn() { return karaOn; }, get audioOnly() { return audioOnly; }, get theater() { return document.body.classList.contains("theater"); }, get score() { return score; }, get melody() { return melody; }, get lastPitch() { return lastPitch; } };
     let offJobs = () => {}, onKey = null;
@@ -881,7 +888,7 @@
           // 0:00. Start it muted (always allowed); onDone() enables karaoke, which keeps the
           // YouTube video muted anyway and plays the real audio from the separated stems.
           onReady: () => { if (!alive()) return; playerOk = true; $("#transport").hidden = false; updateDur(); applyYtVolume();
-            hideYtCaptions(); setTimeout(hideYtCaptions, 1500); if (wantAutoplay) { try { player.mute(); player.playVideo(); } catch (_) {} } },
+            hideYtCaptions(); setTimeout(hideYtCaptions, 1500); kickAutoplay(); },
           onError: (e) => { if ([101, 150, 100, 2].includes(e.data)) goAudioOnly(); },
           onStateChange: (e) => onYTState(e.data),
         },
@@ -906,6 +913,12 @@
       try { player.unloadModule("cc"); } catch (_) {}
     }
     function onYTState(s) {
+      // Retry the auto-advance start while the embed is still parked at 0:00 (cued/unstarted);
+      // stop once it's actually playing/buffering or after a bounded number of nudges.
+      if (pendingAutoplay) {
+        if (s === YT.PlayerState.PLAYING || s === YT.PlayerState.BUFFERING) pendingAutoplay = false;
+        else if ((s === YT.PlayerState.CUED || s === YT.PlayerState.UNSTARTED) && autoplayKicks < 10) kickAutoplay();
+      }
       if (s === YT.PlayerState.PLAYING) { hideYtCaptions(); setTimeout(hideYtCaptions, 800); }
       if (s === YT.PlayerState.ENDED) onEnded();
       if (s === YT.PlayerState.PLAYING) ended = false;
@@ -1394,6 +1407,9 @@
         if (audioOnly) { $("#transport").hidden = false; updateDur(); }
         renderPanel();
         if (!karaOn) { await setKara(true); toast("🎤 เปิดโหมดคาราโอเกะแล้ว ร้องได้เลย!", "ok"); }
+        // Embed-blocked videos have no YouTube player to kick, so start the stem engine here
+        // when we arrived from an auto-advance (the YouTube path is handled by kickAutoplay).
+        if (audioOnly && pendingAutoplay) { pendingAutoplay = false; try { engine.play(0); updatePP(); } catch (_) {} }
         if (mic.wasOn) { mic.wasOn = false; const s = $("#micSwitch"); if (s) s.click(); }
       } catch (e) { toast(`โหลดเสียงไม่ได้: ${esc(e.message)}`, "err"); }
     }
