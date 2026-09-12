@@ -1031,8 +1031,13 @@
       // Retry the auto-advance start while the embed is still parked at 0:00 (cued/unstarted);
       // stop once it's actually playing/buffering or after a bounded number of nudges.
       if (pendingAutoplay) {
-        if (s === YT.PlayerState.PLAYING || s === YT.PlayerState.BUFFERING) pendingAutoplay = false;
-        else if ((s === YT.PlayerState.CUED || s === YT.PlayerState.UNSTARTED) && autoplayKicks < 10) kickAutoplay();
+        if (s === YT.PlayerState.PLAYING || s === YT.PlayerState.BUFFERING) {
+          pendingAutoplay = false;
+          // The stems started without waiting for the embed (see startPlayback), so
+          // the video is behind. Move it to the audio rather than yanking the audio
+          // back to 0 -- the singer is already partway into the song.
+          if (karaOn && engine.playing) { try { player.seekTo(engine.currentTime, true); } catch (_) {} }
+        } else if ((s === YT.PlayerState.CUED || s === YT.PlayerState.UNSTARTED) && autoplayKicks < 10) kickAutoplay();
       }
       if (s === YT.PlayerState.PLAYING) { hideYtCaptions(); setTimeout(hideYtCaptions, 800); }
       if (s === YT.PlayerState.ENDED) onEnded();
@@ -1041,6 +1046,8 @@
       // A pause that arrives while the window is hidden is the browser suspending
       // the video, not the singer stopping the song -- keep the stems running.
       if (document.hidden && s !== YT.PlayerState.PLAYING) return;
+      // Mid-start the embed reports every state but PLAYING; that's not a pause.
+      if (pendingAutoplay && s !== YT.PlayerState.PLAYING) return;
       if (s === YT.PlayerState.PLAYING) engine.play(player.getCurrentTime());
       else engine.pause();
       updatePP();
@@ -1063,11 +1070,22 @@
     };
     document.addEventListener("visibilitychange", onVisible);
     const durTime = () => audioOnly ? engine.duration : (playerOk ? player.getDuration() || 0 : engine.duration);
-    function updatePP() { $("#ppBtn").textContent = isPlaying() ? "❚❚" : "▶"; }
+    // What the singer means by "playing": in karaoke mode that's the stems they can
+    // hear, not the muted video. The two can differ while the embed is still starting
+    // or was suspended, and the transport has to follow the sound.
+    const songRunning = () => (karaOn && engine.buffers ? engine.playing : isPlaying());
+    function updatePP() { $("#ppBtn").textContent = songRunning() ? "❚❚" : "▶"; }
     function updateDur() { $("#tDur").textContent = fmtDur(durTime()); }
     function togglePlay() {
+      // Touching the transport ends the "still starting up" state -- otherwise, with
+      // the stems leading a video that never started, the sync tick stays parked and
+      // pressing pause wouldn't stop the music.
+      pendingAutoplay = false;
       if (audioOnly) { if (!engine.buffers) return; if (engine.playing) engine.pause(); else { ended = false; engine.play(engine.currentTime >= engine.duration - 0.2 ? 0 : undefined); } }
-      else if (playerOk) { isPlaying() ? player.pauseVideo() : player.playVideo(); }
+      else if (playerOk) {
+        if (songRunning()) { try { player.pauseVideo(); } catch (_) {} if (karaOn) engine.pause(); }
+        else { try { player.playVideo(); } catch (_) {} if (karaOn && engine.buffers) engine.play(player.getCurrentTime()); }
+      }
       updatePP();
     }
     function seekTo(t) {
@@ -1099,6 +1117,9 @@
       // pause the stems, killing the music the moment you looked at anything else.
       // While hidden the engine is the clock; onVisible() puts the video back.
       if (document.hidden) return;
+      // Same while the embed is still being coaxed into starting: the stems lead,
+      // so "video not playing" here is not the singer pausing.
+      if (pendingAutoplay) return;
       const playing = isPlaying();
       if (playing && !engine.playing) engine.play(player.getCurrentTime());
       else if (!playing && engine.playing) engine.pause();
@@ -1552,9 +1573,16 @@
         if (audioOnly) { $("#transport").hidden = false; updateDur(); }
         renderPanel();
         if (!karaOn) { await setKara(true); toast("🎤 เปิดโหมดคาราโอเกะแล้ว ร้องได้เลย!", "ok"); }
-        // Embed-blocked videos have no YouTube player to kick, so start the stem engine here
-        // when we arrived from an auto-advance (the YouTube path is handled by kickAutoplay).
-        if (audioOnly && pendingAutoplay) { pendingAutoplay = false; try { engine.play(0); updatePP(); } catch (_) {} }
+        // Arrived here meaning to sing (queue click, "เริ่มร้องจากเพลงแรก", auto-advance):
+        // start the stems as soon as they're loaded instead of waiting for the embed.
+        // The engine used to only start once the video reported PLAYING, so an embed
+        // that refused to start left the song silent -- nothing played at all. The
+        // video catches up in onYTState when it does start; on an embed-blocked song
+        // there is no video to wait for in the first place.
+        if (pendingAutoplay) {
+          try { engine.play(0); updatePP(); } catch (_) {}
+          if (audioOnly) pendingAutoplay = false; // no embed will ever report PLAYING
+        }
         if (mic.wasOn) { mic.wasOn = false; const s = $("#micSwitch"); if (s) s.click(); }
       } catch (e) { toast(`โหลดเสียงไม่ได้: ${esc(e.message)}`, "err"); }
     }
