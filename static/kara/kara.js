@@ -880,11 +880,10 @@
       get pendingAutoplay() { return pendingAutoplay; }, get autoplayKicks() { return autoplayKicks; } };
     // Declared up here, not where they're built: pageCleanup below closes over them
     // and can run while the awaits further down are still pending.
-    let offJobs = () => {}, onKey = null, onVisible = null, onStartGesture = null, diagTimer = null;
+    let offJobs = () => {}, onKey = null, onVisible = null, onStartGesture = null;
     pageCleanup = () => {
       watchToken++; // invalidates this page's pending awaits
       offJobs(); clearInterval(syncTimer); clearInterval(uiTimer); clearTimeout(shiftNoteTimer); clearInterval(lyricTimer); clearTimeout(asrPollTimer);
-      clearTimeout(diagTimer);
       clearTimeout(melodyPollTimer); clearInterval(micClock); clearInterval(posClock); if (stripRaf) cancelAnimationFrame(stripRaf); mic.onPitch = null;
       if (onKey) document.removeEventListener("keydown", onKey);
       if (onVisible) document.removeEventListener("visibilitychange", onVisible);
@@ -1031,15 +1030,6 @@
           // 0:00. Start it muted (always allowed); onDone() enables karaoke, which keeps the
           // YouTube video muted anyway and plays the real audio from the separated stems.
           onReady: () => { if (!alive()) return; playerOk = true; $("#transport").hidden = false; updateDur(); applyYtVolume();
-            // TEMPORARY, with the diagnostic below: record every pauseVideo we make.
-            try {
-              const origPause = player.pauseVideo.bind(player);
-              player.pauseVideo = function () {
-                const at = (new Error().stack || "").split("\n")[2] || "?";
-                pauseCalls.push(at.trim().replace(/https?:\/\/[^ )]*\//, "").slice(0, 60));
-                return origPause();
-              };
-            } catch (_) {}
             kickAutoplay(); },
           onError: (e) => { if ([101, 150, 100, 2].includes(e.data)) goAudioOnly(); },
           onStateChange: (e) => onYTState(e.data),
@@ -1064,32 +1054,7 @@
       try { player.unloadModule("captions"); } catch (_) {}
       try { player.unloadModule("cc"); } catch (_) {}
     }
-    // TEMPORARY (remove once the embed starts on its own): the desktop WebView can't
-    // be inspected from a dev machine, and guessing at why the video won't start has
-    // cost several rounds. Record what the embed actually does and post it where the
-    // server's access log will keep it -- the query string is all we need.
-    const ytTrace = [];
-    // Who pauses the video? YouTube doesn't stop a playing video on its own, so
-    // either we call pauseVideo somewhere or the pause comes from outside the page.
-    // Counting the calls tells the two apart, and the caller line says which of ours.
-    const pauseCalls = [];
-    diagTimer = setTimeout(() => {
-      const d = {
-        st: (() => { try { return player.getPlayerState(); } catch (_) { return "?"; } })(),
-        trace: ytTrace.join(">"),
-        pauses: pauseCalls.length, pausedBy: pauseCalls.slice(0, 3).join(" | ").slice(0, 160),
-        kicks: autoplayKicks, pending: pendingAutoplay,
-        muted: (() => { try { return player.isMuted(); } catch (_) { return "?"; } })(),
-        vt: (() => { try { return +player.getCurrentTime().toFixed(1); } catch (_) { return "?"; } })(),
-        eng: engine.playing, et: +engine.currentTime.toFixed(1),
-        kara: karaOn, ao: audioOnly, org: location.origin,
-        iframe: (() => { const f = document.querySelector("#playerWrap iframe"); return f ? (new URL(f.src).search || "").slice(0, 200) : "none"; })(),
-      };
-      fetch("/api/health?kara_diag=" + encodeURIComponent(JSON.stringify(d))).catch(() => {});
-    }, 12000);
-
     function onYTState(s) {
-      ytTrace.push(s);
       // Retry the auto-advance start while the embed is still parked at 0:00 (cued/unstarted);
       // stop once it's actually playing/buffering or after a bounded number of nudges.
       if (pendingAutoplay) {
