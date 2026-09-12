@@ -860,6 +860,11 @@
     engine.vocal = prefs.vocal; engine.music = prefs.music; engine.pitch = prefs.pitch; engine.tempo = prefs.tempo; engine.normOn = prefs.norm;
     let player = null, playerOk = false, audioOnly = false, karaOn = false, syncTimer = null, uiTimer = null;
     let seeking = false, ended = false, shiftNoteTimer = null, captionsHidden = false;
+    // macOS Low Power Mode (and similar power saving) pauses the video on its own
+    // while Web Audio keeps going -- measured: the video went to PAUSED with zero
+    // pauseVideo() calls from us. Tell our own pauses apart from those so we can put
+    // the picture back without overriding a singer who actually pressed pause.
+    let selfPaused = false, resumeTries = 0;
     // Auto-advance / queue-click arrives here wanting the next song to just play. A single
     // playVideo() in onReady is unreliable: some webviews (and YouTube's own embed) leave the
     // player sitting "cued" at 0:00 and drop that first call, so the song looks loaded but
@@ -1026,6 +1031,15 @@
           // 0:00. Start it muted (always allowed); onDone() enables karaoke, which keeps the
           // YouTube video muted anyway and plays the real audio from the separated stems.
           onReady: () => { if (!alive()) return; playerOk = true; $("#transport").hidden = false; updateDur(); applyYtVolume();
+            // TEMPORARY, with the diagnostic below: record every pauseVideo we make.
+            try {
+              const origPause = player.pauseVideo.bind(player);
+              player.pauseVideo = function () {
+                const at = (new Error().stack || "").split("\n")[2] || "?";
+                pauseCalls.push(at.trim().replace(/https?:\/\/[^ )]*\//, "").slice(0, 60));
+                return origPause();
+              };
+            } catch (_) {}
             kickAutoplay(); },
           onError: (e) => { if ([101, 150, 100, 2].includes(e.data)) goAudioOnly(); },
           onStateChange: (e) => onYTState(e.data),
@@ -1055,10 +1069,15 @@
     // cost several rounds. Record what the embed actually does and post it where the
     // server's access log will keep it -- the query string is all we need.
     const ytTrace = [];
+    // Who pauses the video? YouTube doesn't stop a playing video on its own, so
+    // either we call pauseVideo somewhere or the pause comes from outside the page.
+    // Counting the calls tells the two apart, and the caller line says which of ours.
+    const pauseCalls = [];
     diagTimer = setTimeout(() => {
       const d = {
         st: (() => { try { return player.getPlayerState(); } catch (_) { return "?"; } })(),
         trace: ytTrace.join(">"),
+        pauses: pauseCalls.length, pausedBy: pauseCalls.slice(0, 3).join(" | ").slice(0, 160),
         kicks: autoplayKicks, pending: pendingAutoplay,
         muted: (() => { try { return player.isMuted(); } catch (_) { return "?"; } })(),
         vt: (() => { try { return +player.getCurrentTime().toFixed(1); } catch (_) { return "?"; } })(),
@@ -1094,6 +1113,14 @@
       // the flapping the trace showed: play, stall, play, pause, over and over, which
       // read as "the video sometimes plays and sometimes doesn't".
       if (s === YT.PlayerState.PLAYING && !captionsHidden) { captionsHidden = true; hideYtCaptions(); }
+      if (s === YT.PlayerState.PLAYING) { selfPaused = false; resumeTries = 0; }
+      // Paused while the song is still going and it wasn't us: power saving stopped the
+      // picture. Put it back next to the audio. Bounded, so a video that genuinely
+      // refuses to run doesn't get poked forever.
+      if (s === YT.PlayerState.PAUSED && !selfPaused && karaOn && engine.playing && resumeTries < 20) {
+        resumeTries++;
+        try { player.seekTo(engine.currentTime, true); player.playVideo(); } catch (_) {}
+      }
       // A song with no stems yet is just the original playing while it's prepared, so
       // give it its sound back -- it only started muted to get past autoplay.
       if (s === YT.PlayerState.PLAYING && !karaOn && brief && brief.status !== "done") {
@@ -1160,8 +1187,8 @@
       pendingAutoplay = false;
       if (audioOnly) { if (!engine.buffers) return; if (engine.playing) engine.pause(); else { ended = false; engine.play(engine.currentTime >= engine.duration - 0.2 ? 0 : undefined); } }
       else if (playerOk) {
-        if (songRunning()) { try { player.pauseVideo(); } catch (_) {} if (karaOn) engine.pause(); }
-        else { try { player.playVideo(); } catch (_) {} if (karaOn && engine.buffers) engine.play(player.getCurrentTime()); }
+        if (songRunning()) { selfPaused = true; try { player.pauseVideo(); } catch (_) {} if (karaOn) engine.pause(); }
+        else { selfPaused = false; try { player.playVideo(); } catch (_) {} if (karaOn && engine.buffers) engine.play(player.getCurrentTime()); }
       }
       updatePP();
     }
