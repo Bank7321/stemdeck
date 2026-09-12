@@ -24,6 +24,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from app.core.config import DATA_DIR
+from app.core.netinfo import best_lan_ip, lan_candidates
 from app.core.settings import get_allow_network, set_allow_network
 
 router = APIRouter(tags=["kara-party"])
@@ -83,11 +84,15 @@ def _is_host(request: Request) -> bool:
     return host in _local_ips()
 
 
-def _lan_ip() -> str | None:
-    for ip in _local_ips():
-        if ip.startswith(("192.168.", "10.")) or ip.startswith("172."):
-            return ip
-    return None
+def _lan_ip(port: int | None = None) -> str | None:
+    """Best guess at the address a guest's phone should open.
+
+    This used to return the first match out of a frozenset -- an arbitrary
+    choice that silently changed between runs, and on a machine with a wired
+    dock *and* Wi-Fi it regularly handed out the address on the network the
+    phone was not on. netinfo ranks them (Wi-Fi first) and _public() also sends
+    the full list so the host can switch."""
+    return best_lan_ip(port or 80)
 
 
 def _public(request: Request | None = None) -> dict:
@@ -97,7 +102,8 @@ def _public(request: Request | None = None) -> dict:
             port = request.url.port or (443 if request.url.scheme == "https" else 80)
         except Exception:
             port = None
-    ip = _lan_ip()
+    cands = lan_candidates(port) if port else []
+    ip = cands[0]["ip"] if cands else None
     return {
         "on": bool(_state["on"]),
         "version": _state["version"],
@@ -105,6 +111,9 @@ def _public(request: Request | None = None) -> dict:
         "queue": _state["queue"],
         "host_name": _state.get("host_name") or "เจ้าบ้าน",
         "lan_url": f"http://{ip}:{port}/remote/" if (ip and port) else None,
+        # Every address a guest could try, best guess first -- the host can flip
+        # to another when the phone is on a different network than the top pick.
+        "lan_urls": [{**c, "url": f"{c['url']}/remote/"} for c in cands],
         "network_allowed": get_allow_network(),
         "guests": sorted({q.get("by") for q in _state["queue"] if q.get("by")}),
     }

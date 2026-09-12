@@ -769,6 +769,10 @@
             <h4>🎤 คลังเพลง <small><select id="libPick"></select> <button class="linkbtn" id="libClose">ซ่อน</button></small></h4>
             <div class="liblist compact" id="libCol"></div>
           </div>
+          <div class="side-block" id="partyBlock" hidden>
+            <h4>🎉 ปาร์ตี้ <small><button class="linkbtn" id="partyClose">ซ่อน</button></small></h4>
+            <div id="partyCol"></div>
+          </div>
           <div class="side-block">
             <h4>🔎 หาเพลงถัดไป <small>เตรียมไว้ล่วงหน้าได้เลย</small></h4>
             <form class="side-search" id="sideSearch" autocomplete="off">
@@ -803,7 +807,8 @@
       if (onKey) document.removeEventListener("keydown", onKey);
       document.removeEventListener("kara:queue", drawQueue);
       ["kara:playlists", "kara:library", "kara:queue"].forEach((ev) => document.removeEventListener(ev, onLibEvt));
-      delete window.__kara.toggleLib;
+      ["kara:party", "kara:queue"].forEach((ev) => document.removeEventListener(ev, onPartyEvt));
+      delete window.__kara.toggleLib; delete window.__kara.toggleParty;
       clearTimeout(idleTimer); setTheater(false);
       ["mousemove", "mousedown", "wheel", "keydown", "touchstart"].forEach((ev) => document.removeEventListener(ev, onActivity));
       if (mic.enabled) { mic.disable(); mic.wasOn = true; }
@@ -848,6 +853,46 @@
     const onLibEvt = () => drawLibCol();
     ["kara:playlists", "kara:library", "kara:queue"].forEach((ev) => document.addEventListener(ev, onLibEvt));
     drawLibCol();
+
+    /* ---- party column (opened from the nav while a song plays) ----
+       Navigating to #/party would run this page's cleanup, which destroys the audio engine
+       and the YouTube player -- i.e. the music stops dead. The host needs the QR code and the
+       guest list *while* a song is playing, so show the same controls in the sidebar instead,
+       exactly like the library column above. */
+    let partyOpen = false, partyUrl = null;
+    async function drawPartyCol() {
+      const blk = $("#partyBlock"); if (!blk) return;
+      blk.hidden = !partyOpen;
+      if (!partyOpen) return;
+      const s = party.state || {};
+      const urls = s.lan_urls || [];
+      if (s.on && !partyUrl) partyUrl = s.lan_url || (urls[0] && urls[0].url) || null;
+      const col = $("#partyCol"); if (!col) return;
+      col.innerHTML = `
+        <div class="toggle-row">
+          <div class="lbl">โหมดปาร์ตี้ <small>${s.on ? "เปิดอยู่ — เพื่อนต่อคิวจากมือถือได้" : "ให้เพื่อนใน Wi-Fi เดียวกันต่อคิวจากมือถือ"}</small></div>
+          <button class="switch sm ${s.on ? "on" : ""}" id="partyColSwitch" aria-label="เปิด/ปิดปาร์ตี้"></button>
+        </div>
+        ${s.on ? `
+          ${partyUrl ? `<div class="party-qr compact"><img src="/api/qr?url=${encodeURIComponent(partyUrl)}" alt="QR" /><div class="url">${esc(partyUrl)}</div></div>`
+                     : `<div class="error-box">หา IP ในวง Wi-Fi ไม่เจอ — ตรวจว่าเครื่องต่อ Wi-Fi อยู่</div>`}
+          ${urls.length > 1 ? `<div class="net-pick">
+            <div class="hint tiny">มือถือต่อไม่ได้? เครื่องนี้อยู่หลายเครือข่าย ลองสลับเป็นอีกวง:</div>
+            ${urls.map((u) => `<button class="netbtn ${u.url === partyUrl ? "on" : ""}" data-url="${esc(u.url)}">${esc(u.ip)}<small>${u.wifi ? "Wi-Fi" : u.primary ? "เน็ตหลัก" : esc(u.iface || "อื่น ๆ")}</small></button>`).join("")}
+          </div>` : ""}
+          <div class="lic-meta"><div><span>เพลงในคิว</span><b>${(s.queue || []).length}</b></div><div><span>คนที่ต่อคิวแล้ว</span><b>${(s.guests || []).join(", ") || "—"}</b></div></div>` : ""}`;
+      col.querySelectorAll(".netbtn").forEach((b) => b.onclick = () => { partyUrl = b.dataset.url; drawPartyCol(); });
+      const sw = $("#partyColSwitch", col);
+      if (sw) sw.onclick = async () => {
+        try { await party.setOn(!party.on); partyUrl = null; toast(party.on ? "🎉 เปิดปาร์ตี้แล้ว — ให้เพื่อนสแกน QR ได้เลย" : "ปิดปาร์ตี้แล้ว"); }
+        catch (e) { toast(e.message, "err"); }
+        drawPartyCol();
+      };
+    }
+    $("#partyClose").onclick = () => { partyOpen = false; drawPartyCol(); };
+    window.__kara.toggleParty = () => { partyOpen = !partyOpen; drawPartyCol(); if (partyOpen) $("#partyBlock").scrollIntoView({ behavior: "smooth", block: "start" }); };
+    const onPartyEvt = () => drawPartyCol();
+    ["kara:party", "kara:queue"].forEach((ev) => document.addEventListener(ev, onPartyEvt));
 
     /* ---- queue box ---- */
     function drawQueue() {
@@ -1611,11 +1656,14 @@
   async function renderPartyPage() {
     setNav("party"); spinner();
     await party.refresh();
+    let pageUrl = null;
     const draw = async () => {
       if (!location.hash.startsWith("#/party")) return;
       const s = party.state || {};
-      let url = s.lan_url;
-      if (!url) { try { const st = await api.get("/api/settings"); if (st.lan_addresses && st.lan_addresses[0]) url = st.lan_addresses[0] + "/remote/"; } catch (_) {} }
+      const urls = s.lan_urls || [];
+      // pageUrl sticks once the host picks another network, so a redraw (queue
+      // change, guest joining) doesn't snap the QR back to the top-ranked one.
+      const url = pageUrl || s.lan_url || (urls[0] && urls[0].url) || null;
       view.innerHTML = `
         <div class="lic">
           <div class="card-lic">
@@ -1628,12 +1676,17 @@
             <div class="party-qr">
               ${url ? `<img src="/api/qr?url=${encodeURIComponent(url)}" alt="QR" /><div><div class="hint">เพื่อนเปิดกล้องมือถือสแกน หรือพิมพ์ที่อยู่นี้ในเบราว์เซอร์ (ต้องอยู่ Wi-Fi เดียวกัน)</div><div class="url">${esc(url)}</div><p class="hint tiny">ไม่ต้องติดตั้งแอป · เพื่อนตั้งชื่อตัวเอง → หาเพลง → ต่อคิว เพลงจะถูกเตรียมล่วงหน้าให้ทันที · ลบได้เฉพาะเพลงของตัวเอง</p></div>` : `<div class="error-box">หา IP ในวง Wi-Fi ไม่เจอ — ตรวจว่าเครื่องต่อ Wi-Fi อยู่</div>`}
             </div>
+            ${urls.length > 1 ? `<div class="net-pick">
+              <div class="hint">เครื่องนี้ต่ออยู่หลายเครือข่าย — ถ้ามือถือสแกนแล้วเข้าไม่ได้ ให้เลือกวงที่มือถืออยู่:</div>
+              ${urls.map((u) => `<button class="netbtn ${u.url === url ? "on" : ""}" data-url="${esc(u.url)}">${esc(u.ip)}<small>${u.wifi ? "Wi-Fi" : u.primary ? "เน็ตหลัก" : esc(u.iface || "อื่น ๆ")}</small></button>`).join("")}
+            </div>` : ""}
             <div class="lic-meta"><div><span>เพลงในคิว</span><b>${(s.queue || []).length}</b></div><div><span>คนที่ต่อคิวแล้ว</span><b>${(s.guests || []).join(", ") || "—"}</b></div><div><span>กำลังร้อง</span><b>${s.now ? esc(s.now.title) : "—"}</b></div></div>
             <div class="qwrap" style="margin-top:14px">${queueListHTML(null)}</div>` : ""}
           </div>
         </div>`;
       $("#partySwitch").onclick = async () => { try { await party.setOn(!party.on, $("#hostName").value.trim()); toast(party.on ? "🎉 เปิดปาร์ตี้แล้ว — ให้เพื่อนสแกน QR ได้เลย" : "ปิดปาร์ตี้แล้ว"); } catch (e) { toast(e.message, "err"); } draw(); };
       $("#hostSave").onclick = async () => { try { await party.setOn(party.on, $("#hostName").value.trim()); toast("บันทึกชื่อแล้ว"); } catch (e) { toast(e.message, "err"); } };
+      view.querySelectorAll(".netbtn").forEach((b) => b.onclick = () => { pageUrl = b.dataset.url; draw(); });
       bindQueueList(view);
     };
     await draw();
@@ -1663,6 +1716,11 @@
   window.addEventListener("hashchange", route);
   document.querySelector('.navbtn[data-nav="library"]').addEventListener("click", (e) => {
     if (location.hash.startsWith("#/watch/") && window.__kara && window.__kara.toggleLib) { e.preventDefault(); window.__kara.toggleLib(); }
+  });
+  // Same deal for the party button: leaving the watch page tears down the player and the audio
+  // engine, so while a song is playing show the party controls in the sidebar instead of routing.
+  document.querySelector('.navbtn[data-nav="party"]').addEventListener("click", (e) => {
+    if (location.hash.startsWith("#/watch/") && window.__kara && window.__kara.toggleParty) { e.preventDefault(); window.__kara.toggleParty(); }
   });
   $("#searchForm").onsubmit = (e) => {
     e.preventDefault();

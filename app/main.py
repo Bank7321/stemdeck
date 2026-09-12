@@ -32,6 +32,7 @@ from app.core.config import (
     ensure_runtime_dirs,
 )
 from app.core.logging_setup import configure_logging
+from app.core.netinfo import lan_candidates
 from app.core.process import process_exists as _process_exists
 from app.core.redact import redact
 from app.core.registry import all_jobs as registry_all_jobs
@@ -315,11 +316,15 @@ def get_settings(request: Request) -> dict[str, object]:
     # LAN addresses other devices can use — loopback excluded (only works on the
     # host). The port is whatever this request came in on.
     port = request.url.port or 8000
-    addresses = sorted(f"http://{ip}:{port}" for ip in _local_ips() if _is_lan_ipv4(ip))
+    # Ranked, not sorted: a machine with both Wi-Fi and a wired dock often has
+    # two 192.168.1.x addresses on different routers, and an alphabetical pick
+    # lands on the one the guest's phone cannot reach (see app/core/netinfo.py).
+    candidates = lan_candidates(port)
+    addresses = [c["url"] for c in candidates]
     # Show the port the server is actually running on rather than the stored
     # preference (which only takes effect on the next restart) -- so the field
     # reflects reality. Editing it still saves the preference via POST.
-    return {**_settings_payload(), "port": port, "lan_addresses": addresses}
+    return {**_settings_payload(), "port": port, "lan_addresses": addresses, "lan_candidates": candidates}
 
 
 @app.post("/api/settings", tags=["settings"])
