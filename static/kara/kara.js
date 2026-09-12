@@ -221,12 +221,29 @@
     removeSong(id, vid) { const p = this.get(id); if (p) { p.songs = p.songs.filter((v) => v !== vid); this.save(); } },
     forgetSong(vid) { let changed = false; this.items.forEach((p) => { if (p.songs.includes(vid)) { p.songs = p.songs.filter((v) => v !== vid); changed = true; } }); if (changed) this.save(); },
   };
-  async function deleteFromLibrary(b) {
-    if (!confirm(`ลบ “${b.title || "เพลงนี้"}” ออกจากคลัง?\nไฟล์เสียงที่แยกไว้จะถูกลบ ถ้าอยากร้องอีกต้องเตรียมใหม่`)) return false;
+  /** Drop one song everywhere it's referenced. No confirm and no redraw: the
+      caller owns both, so a bulk delete asks once and refreshes once. */
+  async function purgeSong(b) {
     try { await fetch(`/api/jobs/${b.job_id}`, { method: "DELETE" }); } catch (_) {}
     jobs.byVideo.delete(b.video_id); playlists.forgetSong(b.video_id); queue.remove(b.video_id);
+  }
+  function afterLibraryChange() {
     updateLibBadge(); decorateCards(); document.dispatchEvent(new CustomEvent("kara:library"));
+  }
+  async function deleteFromLibrary(b) {
+    if (!confirm(`ลบ “${b.title || "เพลงนี้"}” ออกจากคลัง?\nไฟล์เสียงที่แยกไว้จะถูกลบ ถ้าอยากร้องอีกต้องเตรียมใหม่`)) return false;
+    await purgeSong(b);
+    afterLibraryChange();
     toast("🗑 ลบออกจากคลังแล้ว");
+    return true;
+  }
+  /** Tick-and-delete: one confirmation for the whole batch. */
+  async function deleteManyFromLibrary(items) {
+    if (!items.length) return false;
+    if (!confirm(`ลบ ${items.length} เพลงออกจากคลัง?\nไฟล์เสียงที่แยกไว้จะถูกลบ ถ้าอยากร้องอีกต้องเตรียมใหม่`)) return false;
+    for (const b of items) await purgeSong(b);
+    afterLibraryChange();
+    toast(`🗑 ลบ ${items.length} เพลงออกจากคลังแล้ว`);
     return true;
   }
   const libraryDone = () => [...jobs.byVideo.values()].filter((b) => b.status === "done").sort((a, b) => b.created_at - a.created_at);
@@ -235,7 +252,10 @@
   function libRow(b, opts = {}) {
     const el = document.createElement("div"); el.className = "librow"; el.dataset.vid = b.video_id;
     const inQ = queue.has(b.video_id);
+    if (opts.selectable) el.classList.add("pickable");
+    if (opts.selected) el.classList.add("picked");
     el.innerHTML = `
+      ${opts.selectable ? `<input type="checkbox" class="pick" ${opts.selected ? "checked" : ""} aria-label="เลือกเพลงนี้" />` : ""}
       <img src="${esc(b.thumbnail || `https://i.ytimg.com/vi/${b.video_id}/default.jpg`)}" alt="" />
       <div class="lt"><div class="title">${esc(b.title || "")}</div><div class="sub">${fmtDur(b.duration)}${opts.sub ? " · " + opts.sub : ""}</div></div>
       <div class="acts">
@@ -246,6 +266,8 @@
       </div>`;
     el.querySelector("img").onclick = () => { autoplayNext = true; location.hash = `#/watch/${b.video_id}`; };
     el.querySelector(".title").onclick = () => { autoplayNext = true; location.hash = `#/watch/${b.video_id}`; };
+    const pick = el.querySelector(".pick");
+    if (pick) pick.onclick = (e) => { e.stopPropagation(); el.classList.toggle("picked", pick.checked); opts.onPick(b.video_id, pick.checked); };
     el.querySelectorAll("button").forEach((btn) => btn.onclick = async (e) => {
       e.preventDefault(); e.stopPropagation();
       const act = btn.dataset.act;
@@ -407,6 +429,10 @@
     const my = navToken;
     await jobs.loadLibrary().catch(() => {});
     if (my !== navToken) return;
+    // Tick songs to clear out in one go. Only in the "ทุกเพลง" view: inside a
+    // playlist the 🗑 is hidden on purpose (there you remove from the playlist,
+    // not from the library), so there is nothing to bulk-delete there either.
+    const picked = new Set();
     const draw = () => {
       const all = [...jobs.byVideo.values()];
       const done = libraryDone();
@@ -428,6 +454,8 @@
             <div class="lib-head">
               <div class="section-title" style="margin:0">${pl ? "📂 " + esc(pl.name) : "🎤 พร้อมร้อง"} <small>${list.length} เพลง</small></div>
               <div class="lib-actions">
+                ${!pl && picked.size ? `<button class="act danger" id="delPicked">🗑 ลบที่เลือก (${picked.size})</button><button class="act" id="pickNone">ยกเลิกการเลือก</button>` : ""}
+                ${!pl && !picked.size && (list.length || failed.length) ? `<button class="act" id="pickAll">☑︎ เลือกทั้งหมด</button>` : ""}
                 ${list.length ? `<button class="act" id="plPlayAll">▶ เล่นทั้งหมด</button><button class="act" id="plQueueAll">➕ เข้าคิวทั้งหมด</button>` : ""}
                 ${pl ? `<button class="act" id="plRename">✏️ เปลี่ยนชื่อ</button><button class="act danger" id="plDelete">🗑 ลบเพลย์ลิสต์</button>` : ""}
               </div>
@@ -439,10 +467,21 @@
         </div>`;
       const lm = $("#libList");
       if (!list.length) lm.innerHTML = `<div class="empty" style="padding:40px"><div class="big">${pl ? "📂" : "🎵"}</div>${pl ? "เพลย์ลิสต์นี้ยังว่าง — กดปุ่ม 📂 ที่เพลงในคลังเพื่อเพิ่ม" : "ยังไม่มีเพลงในคลัง<br><small>ค้นหาเพลงแล้วกด “ทำเป็นคาราโอเกะ”</small>"}</div>`;
-      list.forEach((b) => lm.appendChild(libRow(b, { playlistId: pl ? pl.id : null, allowDelete: !pl })));
+      // Re-render on every tick so the "ลบที่เลือก (N)" count stays honest.
+      const onPick = (vid, on) => { on ? picked.add(vid) : picked.delete(vid); draw(); };
+      const pickOpts = (b) => (pl ? {} : { selectable: true, selected: picked.has(b.video_id), onPick });
+      list.forEach((b) => lm.appendChild(libRow(b, { playlistId: pl ? pl.id : null, allowDelete: !pl, ...pickOpts(b) })));
       if ($("#libBusy")) busy.forEach((b) => $("#libBusy").appendChild(libRow({ ...b, title: b.title || "กำลังเตรียม…" }, { sub: stageTh(b.stage) })));
-      if ($("#libFailed")) failed.forEach((b) => { const r = libRow(b, { allowDelete: true, sub: "ไม่สำเร็จ — เปิดเพลงเพื่อลองใหม่" }); lm.parentElement.querySelector("#libFailed").appendChild(r); });
-      view.querySelectorAll(".railbtn[data-id]").forEach((btn) => btn.onclick = () => { libView = btn.dataset.id; draw(); });
+      if ($("#libFailed")) failed.forEach((b) => { const r = libRow(b, { allowDelete: true, sub: "ไม่สำเร็จ — เปิดเพลงเพื่อลองใหม่", ...pickOpts(b) }); lm.parentElement.querySelector("#libFailed").appendChild(r); });
+      view.querySelectorAll(".railbtn[data-id]").forEach((btn) => btn.onclick = () => { libView = btn.dataset.id; picked.clear(); draw(); });
+      if ($("#pickAll")) $("#pickAll").onclick = () => { [...list, ...failed].forEach((b) => picked.add(b.video_id)); draw(); };
+      if ($("#pickNone")) $("#pickNone").onclick = () => { picked.clear(); draw(); };
+      if ($("#delPicked")) $("#delPicked").onclick = async () => {
+        const byId = new Map([...list, ...failed].map((b) => [b.video_id, b]));
+        const items = [...picked].map((v) => byId.get(v)).filter(Boolean);
+        if (await deleteManyFromLibrary(items)) picked.clear();
+        draw();
+      };
       $("#plNew").onclick = () => { const name = prompt("ชื่อเพลย์ลิสต์ใหม่"); if (name && name.trim()) { libView = playlists.create(name).id; draw(); } };
       if ($("#plRename")) $("#plRename").onclick = () => { const name = prompt("ชื่อใหม่", pl.name); if (name && name.trim()) { playlists.rename(pl.id, name); draw(); } };
       if ($("#plDelete")) $("#plDelete").onclick = () => { if (confirm(`ลบเพลย์ลิสต์ “${pl.name}”? (เพลงยังอยู่ในคลัง)`)) { playlists.remove(pl.id); libView = "all"; draw(); } };
