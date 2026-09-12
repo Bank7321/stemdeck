@@ -1000,14 +1000,20 @@
     if (YT) {
       player = new YT.Player("yt", {
         videoId: vid, width: "100%", height: "100%",
-        // autoplay=1 when arriving from an auto-advance so the embed starts on load; the
-        // webview only lets *muted* playback start without a user gesture, so mute below.
+        // autoplay=1 *with* mute=1 when we mean to start the song. Muted autoplay is
+        // what every autoplay policy actually permits; autoplay=1 alone asks to start
+        // with sound and is refused, which is why the video sat on its play button
+        // while the stems played. Calling player.mute() then playVideo() doesn't cover
+        // it either -- both are async postMessages and the play tends to be judged
+        // before the mute lands, which is exactly why a later tap did start it. In
+        // karaoke the embed is meant to be silent anyway; setKara(false) un-mutes it.
+        //
         // controls/disablekb off: YouTube's own UI carries a volume slider (and 'm'
         // unmutes from the keyboard). Reaching for either during karaoke un-mutes the
         // original vocals on top of the separated stems -- two versions of the song at
         // once. The app supplies its own transport and karaoke controls, so the embed
         // is picture only; audio always comes from the stems.
-        playerVars: { rel: 0, modestbranding: 1, playsinline: 1, origin: location.origin, enablejsapi: 1, autoplay: wantAutoplay ? 1 : 0, controls: 0, disablekb: 1 },
+        playerVars: { rel: 0, modestbranding: 1, playsinline: 1, origin: location.origin, enablejsapi: 1, autoplay: wantAutoplay ? 1 : 0, mute: wantAutoplay ? 1 : 0, controls: 0, disablekb: 1 },
         events: {
           // Auto-advance calls playVideo() outside any click, which the webview's autoplay
           // policy blocks for audible media -- the next song would load and sit paused at
@@ -1054,6 +1060,11 @@
         } else if ((s === YT.PlayerState.CUED || s === YT.PlayerState.UNSTARTED) && autoplayKicks < 10) kickAutoplay();
       }
       if (s === YT.PlayerState.PLAYING) { hideYtCaptions(); setTimeout(hideYtCaptions, 800); }
+      // A song with no stems yet is just the original playing while it's prepared, so
+      // give it its sound back -- it only started muted to get past autoplay.
+      if (s === YT.PlayerState.PLAYING && !karaOn && brief && brief.status !== "done") {
+        try { player.unMute(); applyYtVolume(); } catch (_) {}
+      }
       if (s === YT.PlayerState.ENDED) onEnded();
       if (s === YT.PlayerState.PLAYING) ended = false;
       if (!karaOn || !engine.buffers) return;
