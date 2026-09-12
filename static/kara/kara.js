@@ -199,6 +199,16 @@
       if (i < 0 || j < 0 || j >= this.items.length) return;
       [this.items[i], this.items[j]] = [this.items[j], this.items[i]]; this.save();
     },
+    /** Drop a song at an arbitrary position (drag to reorder). */
+    moveTo(vid, index) {
+      const from = this.items.findIndex((c) => c.video_id === vid);
+      if (from < 0) return;
+      const to = clamp(index, 0, this.items.length - 1);
+      if (to === from) return;
+      if (party.on && !party.mirroring) { const id = this._pid(vid); if (id) api.post("/api/kara/party/move", { id, to }).then((s) => party.apply(s)).catch(() => {}); return; }
+      this.items.splice(to, 0, this.items.splice(from, 1)[0]);
+      this.save();
+    },
     clear() { if (party.on && !party.mirroring) { api.post("/api/kara/party/clear", {}).then((s) => party.apply(s)).catch(() => {}); return; } this.items = []; this.save(); },
     /** Pop the next song (skipping `exceptVid`), or null. */
     shift(exceptVid) {
@@ -501,7 +511,7 @@
     return `<div class="qlist">` + queue.items.map((c, i) => {
       const b = jobs.get(c.video_id);
       const st = b ? (b.status === "done" ? `<span class="qst ok">พร้อม</span>` : ACTIVE.has(b.status) ? `<span class="qst busy">${esc(stageTh(b.stage))}</span>` : `<span class="qst err">ไม่สำเร็จ</span>`) : `<span class="qst">รอเตรียม</span>`;
-      return `<div class="qitem ${c.video_id === currentVid ? "now" : ""}" data-vid="${c.video_id}">
+      return `<div class="qitem ${c.video_id === currentVid ? "now" : ""}" data-vid="${c.video_id}" draggable="true" title="ลากเพื่อสลับลำดับ">
         <span class="qn">${i + 1}</span>
         <img src="${esc(c.thumbnail || `https://i.ytimg.com/vi/${c.video_id}/default.jpg`)}" alt="" />
         <a class="qtitle" href="#/watch/${c.video_id}">${esc(c.title)}<br>${st} <small>${fmtDur(c.duration)}${c.by ? " · 👤 " + esc(c.by) : ""}</small></a>
@@ -529,8 +539,51 @@
     // looked clickable and did nothing at all.
     root.querySelectorAll(".qitem").forEach((row) => row.onclick = (e) => {
       if (e.target.closest(".qbtns")) return; // ↑ ↓ ✕ keep their own jobs
+      if (row.dataset.dragged === "1") { delete row.dataset.dragged; return; } // just dropped, not a click
       e.preventDefault();
       playFromQueue(row.dataset.vid);
+    });
+
+    /* ---- drag to reorder (the ↑ ↓ buttons still work, and are the way to do
+            this by touch, where HTML5 drag events don't fire) ---- */
+    const rows = [...root.querySelectorAll(".qitem")];
+    let dragVid = null;
+    rows.forEach((row) => {
+      row.ondragstart = (e) => {
+        if (e.target.closest(".qbtns")) { e.preventDefault(); return; }
+        dragVid = row.dataset.vid;
+        row.classList.add("dragging");
+        try { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", dragVid); } catch (_) {}
+      };
+      row.ondragover = (e) => {
+        if (!dragVid || row.dataset.vid === dragVid) return;
+        e.preventDefault();                       // required, or the drop never fires
+        try { e.dataTransfer.dropEffect = "move"; } catch (_) {}
+        // Show which side it would land on, so the drop isn't a guess.
+        const half = e.offsetY > row.getBoundingClientRect().height / 2;
+        row.classList.toggle("drop-below", half);
+        row.classList.toggle("drop-above", !half);
+      };
+      row.ondragleave = () => row.classList.remove("drop-above", "drop-below");
+      row.ondrop = (e) => {
+        e.preventDefault();
+        row.classList.remove("drop-above", "drop-below");
+        if (!dragVid || row.dataset.vid === dragVid) return;
+        const order = [...root.querySelectorAll(".qitem")].map((r) => r.dataset.vid);
+        const from = order.indexOf(dragVid);
+        let to = order.indexOf(row.dataset.vid);
+        // Dropping on the lower half means "after this one"; account for the
+        // dragged row leaving its old slot first.
+        if (e.offsetY > row.getBoundingClientRect().height / 2) to += 1;
+        if (from < to) to -= 1;
+        queue.moveTo(dragVid, to);
+      };
+      row.ondragend = () => {
+        row.classList.remove("dragging");
+        rows.forEach((r) => r.classList.remove("drop-above", "drop-below"));
+        if (dragVid) { const d = root.querySelector(`.qitem[data-vid="${dragVid}"]`); if (d) d.dataset.dragged = "1"; }
+        dragVid = null;
+      };
     });
     root.querySelectorAll(".qitem button").forEach((b) => b.onclick = (e) => {
       e.preventDefault(); const vid = b.closest(".qitem").dataset.vid;

@@ -203,6 +203,11 @@ class IdBody(BaseModel):
     id: str
     by: str = ""
     dir: int = 0
+    # Drop position for a dragged song. `dir` still moves it one step (the ↑ ↓
+    # buttons); `to` places it anywhere, which a drag needs and repeated swaps
+    # would only fake -- badly, since every intermediate order would be
+    # published to the guests' phones on the way.
+    to: int | None = None
 
 
 @router.post("/remove")
@@ -225,10 +230,18 @@ async def move(body: IdBody, request: Request) -> dict:
     with _lock:
         q = _state["queue"]
         i = next((k for k, x in enumerate(q) if x["id"] == body.id), -1)
-        j = i + (body.dir or 0)
-        if i >= 0 and 0 <= j < len(q):
-            q[i], q[j] = q[j], q[i]
-            _bump()
+        if i < 0:
+            return _public(request)
+        if body.to is not None:
+            j = max(0, min(int(body.to), len(q) - 1))
+            if j != i:
+                q.insert(j, q.pop(i))
+                _bump()
+        else:
+            j = i + (body.dir or 0)
+            if 0 <= j < len(q):
+                q[i], q[j] = q[j], q[i]
+                _bump()
     return _public(request)
 
 
