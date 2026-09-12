@@ -510,15 +510,27 @@
     }).join("") + `</div>
       <div class="qfoot"><label><input type="checkbox" id="autoNext" ${queue.autoNext ? "checked" : ""}/> จบเพลงแล้วเล่นเพลงถัดไปอัตโนมัติ</label><button class="linkbtn" id="qClear">ล้างคิว</button></div>`;
   }
+  /** Picking a song out of the queue means: sing this one now. It leaves the
+      waiting list and starts playing, from wherever it was clicked. */
+  function playFromQueue(vid) {
+    queue.remove(vid);
+    if (location.hash === `#/watch/${vid}`) {
+      // Already the song on screen -- the click still means "play", so make sure
+      // it's running rather than doing nothing.
+      if (window.__kara && window.__kara.ensurePlaying) window.__kara.ensurePlaying();
+      return;
+    }
+    autoplayNext = true;
+    location.hash = `#/watch/${vid}`;
+  }
   function bindQueueList(root) {
-    // Clicking a song in the queue plays it right away (and takes it out of the waiting list).
-    root.querySelectorAll(".qitem .qtitle, .qitem img").forEach((el) => el.onclick = (e) => {
+    // The whole row is the target. Only the title text and the thumbnail used to
+    // be, so the number, the "พร้อม · 5:32 · 👤" line and the padding around them
+    // looked clickable and did nothing at all.
+    root.querySelectorAll(".qitem").forEach((row) => row.onclick = (e) => {
+      if (e.target.closest(".qbtns")) return; // ↑ ↓ ✕ keep their own jobs
       e.preventDefault();
-      const vid = el.closest(".qitem").dataset.vid;
-      queue.remove(vid);
-      if (location.hash === `#/watch/${vid}`) return; // already on it
-      autoplayNext = true;
-      location.hash = `#/watch/${vid}`;
+      playFromQueue(row.dataset.vid);
     });
     root.querySelectorAll(".qitem button").forEach((b) => b.onclick = (e) => {
       e.preventDefault(); const vid = b.closest(".qitem").dataset.vid;
@@ -542,10 +554,7 @@
       if (start) start.onclick = (e) => {
         e.preventDefault();
         const first = queue.items[0]; if (!first) return;
-        const vid = first.video_id;
-        queue.remove(vid);
-        autoplayNext = true;
-        location.hash = `#/watch/${vid}`;
+        playFromQueue(first.video_id);
       };
     };
     draw();
