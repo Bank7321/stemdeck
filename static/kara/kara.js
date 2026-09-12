@@ -866,16 +866,21 @@
     let pendingAutoplay = wantAutoplay, autoplayKicks = 0;
     const kickAutoplay = () => { if (!pendingAutoplay || !playerOk) return; autoplayKicks++; try { player.mute(); player.playVideo(); } catch (_) {} };
     let lyrics = null, lyricsSearched = false, lyricIdx = -2, lyricTimer = null;
-    window.__kara = { engine, mic, queue, get player() { return player; }, get karaOn() { return karaOn; }, get audioOnly() { return audioOnly; }, get theater() { return document.body.classList.contains("theater"); }, get score() { return score; }, get melody() { return melody; }, get lastPitch() { return lastPitch; } };
+    window.__kara = { engine, mic, queue, get player() { return player; }, get karaOn() { return karaOn; }, get audioOnly() { return audioOnly; }, get theater() { return document.body.classList.contains("theater"); }, get score() { return score; }, get melody() { return melody; }, get lastPitch() { return lastPitch; },
+      // Whether we're still trying to get the embed playing -- the difference between
+      // "the video chose not to start" and "nothing asked it to", which is otherwise
+      // invisible from outside this closure.
+      get pendingAutoplay() { return pendingAutoplay; }, get autoplayKicks() { return autoplayKicks; } };
     // Declared up here, not where they're built: pageCleanup below closes over them
     // and can run while the awaits further down are still pending.
-    let offJobs = () => {}, onKey = null, onVisible = null;
+    let offJobs = () => {}, onKey = null, onVisible = null, onStartGesture = null;
     pageCleanup = () => {
       watchToken++; // invalidates this page's pending awaits
       offJobs(); clearInterval(syncTimer); clearInterval(uiTimer); clearTimeout(shiftNoteTimer); clearInterval(lyricTimer); clearTimeout(asrPollTimer);
       clearTimeout(melodyPollTimer); clearInterval(micClock); clearInterval(posClock); if (stripRaf) cancelAnimationFrame(stripRaf); mic.onPitch = null;
       if (onKey) document.removeEventListener("keydown", onKey);
       if (onVisible) document.removeEventListener("visibilitychange", onVisible);
+      if (onStartGesture) ["pointerdown", "touchstart", "keydown"].forEach((ev) => document.removeEventListener(ev, onStartGesture, true));
       document.removeEventListener("kara:queue", drawQueue);
       ["kara:playlists", "kara:library", "kara:queue"].forEach((ev) => document.removeEventListener(ev, onLibEvt));
       ["kara:party", "kara:queue"].forEach((ev) => document.removeEventListener(ev, onPartyEvt));
@@ -1037,7 +1042,10 @@
       // Retry the auto-advance start while the embed is still parked at 0:00 (cued/unstarted);
       // stop once it's actually playing/buffering or after a bounded number of nudges.
       if (pendingAutoplay) {
-        if (s === YT.PlayerState.PLAYING || s === YT.PlayerState.BUFFERING) {
+        // Only PLAYING counts as started. A blocked embed still reports BUFFERING on
+        // its way to being refused, and treating that as success disarmed both the
+        // retry and the tap-to-start below while the video sat at 0:00.
+        if (s === YT.PlayerState.PLAYING) {
           pendingAutoplay = false;
           // The stems started without waiting for the embed (see startPlayback), so
           // the video is behind. Move it to the audio rather than yanking the audio
@@ -1067,6 +1075,23 @@
     const curTime = () => (audioOnly || (karaOn && engine.buffers && engine.playing))
       ? engine.currentTime
       : (playerOk ? player.getCurrentTime() || 0 : 0);
+
+    /** The desktop WebView refuses to start the embed on its own -- not an autoplay
+        flag or a dropped command, both of which are ruled out: the API answers
+        getDuration() fine, and autoplay=1 rides in the iframe URL. It simply wants a
+        real tap before any video plays, and a tap on the app's own play button has
+        always worked.
+
+        So borrow the next tap. The stems are already playing by now, so the singer
+        is mid-song; their next touch anywhere -- the mixer, the queue, the video
+        itself -- brings the picture in, without a second "press play" step. Capture
+        phase so it counts even if something else handles the event, and it stops as
+        soon as the video reports playing. */
+    onStartGesture = () => {
+      if (!pendingAutoplay || !playerOk || audioOnly) return;
+      try { player.mute(); player.playVideo(); } catch (_) {}
+    };
+    ["pointerdown", "touchstart", "keydown"].forEach((ev) => document.addEventListener(ev, onStartGesture, true));
 
     /** Coming back to the app: the video was suspended while we were away, so put
         it back where the audio actually is instead of letting a paused video drag
