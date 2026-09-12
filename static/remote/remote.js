@@ -33,9 +33,15 @@
     const s = state;
     const now = $("#nowBox");
     if (!s) { now.className = "now off"; now.innerHTML = `<div class="lbl">กำลังเชื่อมต่อ…</div>`; return; }
+    // The song now playing left the queue, so the head of the queue is what's next.
+    const nx = s.on && s.queue && s.queue[0];
+    const by = (x) => (x && x.by ? `ขอโดย ${esc(x.by)}` : "");
+    const upNext = nx
+      ? `<div class="nextup"><div class="lbl">⏭ เพลงถัดไป</div><div class="title">${esc(nx.title)}</div><div class="by">${by(nx)}</div></div>`
+      : `<div class="nextup none">ยังไม่มีเพลงถัดไป — ต่อคิวได้เลย</div>`;
     if (!s.on) { now.className = "now off"; now.innerHTML = `<div class="lbl">ปาร์ตี้ยังไม่เปิด</div><div class="title">ขอให้เจ้าบ้านกดเปิดโหมดปาร์ตี้ในแอปก่อน</div>`; }
-    else if (s.now) { now.className = "now"; now.innerHTML = `<div class="lbl">🎤 กำลังร้อง</div><div class="title">${esc(s.now.title)}</div><div class="by">${s.now.by ? "ขอโดย " + esc(s.now.by) : ""}</div>`; }
-    else { now.className = "now"; now.innerHTML = `<div class="lbl">🎉 ปาร์ตี้เปิดแล้ว</div><div class="title">ยังไม่มีเพลงเล่น — ต่อคิวได้เลย</div>`; }
+    else if (s.now) { now.className = "now"; now.innerHTML = `<div class="lbl">🎤 กำลังร้อง</div><div class="title">${esc(s.now.title)}</div><div class="by">${by(s.now)}</div>${upNext}`; }
+    else { now.className = "now"; now.innerHTML = `<div class="lbl">🎉 ปาร์ตี้เปิดแล้ว</div><div class="title">ยังไม่มีเพลงเล่น — ต่อคิวได้เลย</div>${nx ? upNext : ""}`; }
     $("#qCount").textContent = s.queue.length;
     const q = $("#queue");
     if (!s.queue.length) { q.innerHTML = `<p class="hint">คิวว่าง — ไปแท็บ “หาเพลง” แล้วต่อคิวเพลงแรกเลย</p>`; }
@@ -68,40 +74,10 @@
   }
   poll(); refreshJobs();
 
-  // ---- lyrics follow the host's playback position
-  let lyr = null, lyrVid = null, pos = { t: 0, playing: false, at: 0 }, lyrIdx = -2;
-  async function loadLyricsFor(vid) {
-    lyrVid = vid; lyr = null; lyrIdx = -2;
-    try {
-      const lk = await api.get(`/api/kara/lookup/${vid}`);
-      if (!lk.job || lk.job.status !== "done") return;
-      const d = await api.get(`/api/kara/lyrics/${lk.job.job_id}`);
-      if (lyrVid === vid && d.lyrics && d.lyrics.lines && d.lyrics.lines.length) lyr = d.lyrics;
-    } catch (_) {}
-  }
-  async function pollPos() {
-    try {
-      const p = await api.get("/api/kara/party/pos");
-      pos = { t: p.t, playing: p.playing, at: performance.now() };
-      if (p.video_id && p.video_id !== lyrVid) loadLyricsFor(p.video_id);
-      if (!p.video_id) { lyr = null; lyrVid = null; }
-    } catch (_) {}
-    setTimeout(pollPos, 1000);
-  }
-  pollPos();
-  setInterval(() => {
-    const box = $("#lyricsBox");
-    if (!lyr || !(state && state.on)) { box.hidden = true; return; }
-    const t = pos.t + (pos.playing ? (performance.now() - pos.at) / 1000 : 0);
-    const L = lyr.lines; let i = -1;
-    for (let k = 0; k < L.length; k++) { if (L[k].t <= t) i = k; else break; }
-    const visible = t >= L[0].t - 3 && t <= L[L.length - 1].t + 8;
-    box.hidden = !visible;
-    if (i === lyrIdx) return; lyrIdx = i;
-    const txt = (k) => (k >= 0 && k < L.length ? L[k].text : "");
-    $("#lyCur").textContent = i < 0 ? "♪ " + txt(0) : txt(i) || "♪";
-    $("#lyNext").textContent = i < 0 ? txt(1) : txt(i + 1);
-  }, 150);
+  // Guests used to follow the host's playback position to scroll lyrics here.
+  // That is gone on purpose: the phone is for picking the next song, the lyrics
+  // are on the screen everyone is already looking at. Dropping it also stops
+  // every phone in the room polling the host once a second.
 
   // ---- search
   let results = [];
