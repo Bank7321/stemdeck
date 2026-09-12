@@ -576,7 +576,7 @@
       this.onended = null;
       // Loudness normalisation: every song is brought to TARGET_LUFS (what streaming
       // services use) with a hard limiter after the master gain so boosts cannot clip.
-      this.lufs = null; this.normOn = true; this.limiter = null;
+      this.lufs = null; this.normOn = false; this.limiter = null;
     }
     static TARGET_LUFS = -14;
     static MAX_DB = 12;
@@ -772,7 +772,9 @@
   // Settings that survive switching songs.
   /** Vocal level every song opens on: a quiet guide, matching the "ไกด์เบา ๆ" preset. */
   const GUIDE_VOCAL = 0.3;
-  const prefs = { vocal: GUIDE_VOCAL, music: 1, pitch: 0, tempo: 1, norm: localStorage.getItem("kara.norm") !== "0", lyricsOn: localStorage.getItem("kara.lyrics") !== "0", lyricsPos: localStorage.getItem("kara.lyricsPos") || "below", assist: localStorage.getItem("kara.assist") === "1", assistStrength: +(localStorage.getItem("kara.assistStrength") || 0.8), noteStrip: localStorage.getItem("kara.noteStrip") !== "0" };
+  const prefs = { vocal: GUIDE_VOCAL, music: 1, pitch: 0, tempo: 1, // Loudness matching across songs is off unless it's been switched on: it changes
+    // the balance the singer set up against their speakers, song to song.
+    norm: localStorage.getItem("kara.norm") === "1", lyricsOn: localStorage.getItem("kara.lyrics") !== "0", lyricsPos: localStorage.getItem("kara.lyricsPos") || "below", assist: localStorage.getItem("kara.assist") === "1", assistStrength: +(localStorage.getItem("kara.assistStrength") || 0.8), noteStrip: localStorage.getItem("kara.noteStrip") !== "0" };
 
   let watchToken = 0;
   async function renderWatch(vid) {
@@ -873,10 +875,11 @@
       get pendingAutoplay() { return pendingAutoplay; }, get autoplayKicks() { return autoplayKicks; } };
     // Declared up here, not where they're built: pageCleanup below closes over them
     // and can run while the awaits further down are still pending.
-    let offJobs = () => {}, onKey = null, onVisible = null, onStartGesture = null;
+    let offJobs = () => {}, onKey = null, onVisible = null, onStartGesture = null, diagTimer = null;
     pageCleanup = () => {
       watchToken++; // invalidates this page's pending awaits
       offJobs(); clearInterval(syncTimer); clearInterval(uiTimer); clearTimeout(shiftNoteTimer); clearInterval(lyricTimer); clearTimeout(asrPollTimer);
+      clearTimeout(diagTimer);
       clearTimeout(melodyPollTimer); clearInterval(micClock); clearInterval(posClock); if (stripRaf) cancelAnimationFrame(stripRaf); mic.onPitch = null;
       if (onKey) document.removeEventListener("keydown", onKey);
       if (onVisible) document.removeEventListener("visibilitychange", onVisible);
@@ -1044,7 +1047,27 @@
       try { player.unloadModule("captions"); } catch (_) {}
       try { player.unloadModule("cc"); } catch (_) {}
     }
+    // TEMPORARY (remove once the embed starts on its own): the desktop WebView can't
+    // be inspected from a dev machine, and guessing at why the video won't start has
+    // cost several rounds. Record what the embed actually does and post it where the
+    // server's access log will keep it -- the query string is all we need.
+    const ytTrace = [];
+    diagTimer = setTimeout(() => {
+      const d = {
+        st: (() => { try { return player.getPlayerState(); } catch (_) { return "?"; } })(),
+        trace: ytTrace.join(">"),
+        kicks: autoplayKicks, pending: pendingAutoplay,
+        muted: (() => { try { return player.isMuted(); } catch (_) { return "?"; } })(),
+        vt: (() => { try { return +player.getCurrentTime().toFixed(1); } catch (_) { return "?"; } })(),
+        eng: engine.playing, et: +engine.currentTime.toFixed(1),
+        kara: karaOn, ao: audioOnly, org: location.origin,
+        iframe: (() => { const f = document.querySelector("#playerWrap iframe"); return f ? (new URL(f.src).search || "").slice(0, 200) : "none"; })(),
+      };
+      fetch("/api/health?kara_diag=" + encodeURIComponent(JSON.stringify(d))).catch(() => {});
+    }, 12000);
+
     function onYTState(s) {
+      ytTrace.push(s);
       // Retry the auto-advance start while the embed is still parked at 0:00 (cued/unstarted);
       // stop once it's actually playing/buffering or after a bounded number of nudges.
       if (pendingAutoplay) {
