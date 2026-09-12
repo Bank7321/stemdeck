@@ -119,7 +119,9 @@
           document.dispatchEvent(new CustomEvent("kara:queue"));
           if (st.status === "done") {
             if (!location.hash.includes(brief.video_id)) {
-              toast(`🎤 <b>${esc(brief.title || "เพลง")}</b><br>พร้อมร้องแล้ว — กดเพื่อเปิด`, "ok", () => (location.hash = `#/watch/${brief.video_id}`));
+              // Tapping "ready to sing" means sing it, so arm autoplay like every
+              // other play entry point -- otherwise it opens and sits at 0:00.
+              toast(`🎤 <b>${esc(brief.title || "เพลง")}</b><br>พร้อมร้องแล้ว — กดเพื่อเปิด`, "ok", () => { autoplayNext = true; location.hash = `#/watch/${brief.video_id}`; });
             }
           } else if (st.status === "error") {
             toast(`เตรียมเพลงไม่สำเร็จ: ${esc(brief.title || "")}<br><small>${esc(st.error_detail || st.error || "")}</small>`, "err");
@@ -530,9 +532,21 @@
     setNav("queue");
     const draw = () => {
       view.innerHTML = `<div class="section-title">📋 คิวเพลง <small>${queue.items.length} เพลง</small></div>
-        ${queue.items.length ? `<a class="bigbtn" style="max-width:420px;margin-bottom:18px" href="#/watch/${queue.items[0].video_id}">▶ เริ่มร้องจากเพลงแรก</a>` : ""}
+        ${queue.items.length ? `<a class="bigbtn" id="qStart" style="max-width:420px;margin-bottom:18px" href="#/watch/${queue.items[0].video_id}">▶ เริ่มร้องจากเพลงแรก</a>` : ""}
         <div class="qwrap">${queueListHTML(null)}</div>`;
       bindQueueList(view);
+      // This was a bare <a href>, so it navigated without arming autoplay and the
+      // song just sat at 0:00. Same handling as clicking the song in the list:
+      // it's playing now, so it leaves the waiting list.
+      const start = $("#qStart", view);
+      if (start) start.onclick = (e) => {
+        e.preventDefault();
+        const first = queue.items[0]; if (!first) return;
+        const vid = first.video_id;
+        queue.remove(vid);
+        autoplayNext = true;
+        location.hash = `#/watch/${vid}`;
+      };
     };
     draw();
     document.addEventListener("kara:queue", draw);
