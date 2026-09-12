@@ -864,7 +864,7 @@
       document.removeEventListener("kara:queue", drawQueue);
       ["kara:playlists", "kara:library", "kara:queue"].forEach((ev) => document.removeEventListener(ev, onLibEvt));
       ["kara:party", "kara:queue"].forEach((ev) => document.removeEventListener(ev, onPartyEvt));
-      delete window.__kara.toggleLib; delete window.__kara.toggleParty;
+      delete window.__kara.toggleLib; delete window.__kara.toggleParty; delete window.__kara.ensurePlaying;
       clearTimeout(idleTimer); setTheater(false);
       ["mousemove", "mousedown", "wheel", "keydown", "touchstart"].forEach((ev) => document.removeEventListener(ev, onActivity));
       if (mic.enabled) { mic.disable(); mic.wasOn = true; }
@@ -1067,6 +1067,10 @@
     }
     $("#ppBtn").onclick = togglePlay;
     $("#nextBtn").onclick = () => playNext(false);
+    // Clicking the song that's already on screen in the queue still means "sing
+    // this now", so start it rather than doing nothing. Never toggles: a click on
+    // an already-playing song must not pause it.
+    window.__kara.ensurePlaying = () => { if (!isPlaying()) togglePlay(); };
     const seekEl = $("#seek");
     seekEl.oninput = () => { seeking = true; $("#tCur").textContent = fmtDur(seekEl.value / 1000 * durTime()); };
     seekEl.onchange = () => { seeking = false; seekTo(seekEl.value / 1000 * durTime()); };
