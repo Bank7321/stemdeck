@@ -770,7 +770,9 @@
   let pageCleanup = null;
   let autoplayNext = false;
   // Settings that survive switching songs.
-  const prefs = { vocal: 0, music: 1, pitch: 0, tempo: 1, norm: localStorage.getItem("kara.norm") !== "0", lyricsOn: localStorage.getItem("kara.lyrics") !== "0", lyricsPos: localStorage.getItem("kara.lyricsPos") || "below", assist: localStorage.getItem("kara.assist") === "1", assistStrength: +(localStorage.getItem("kara.assistStrength") || 0.8), noteStrip: localStorage.getItem("kara.noteStrip") !== "0" };
+  /** Vocal level every song opens on: a quiet guide, matching the "ไกด์เบา ๆ" preset. */
+  const GUIDE_VOCAL = 0.3;
+  const prefs = { vocal: GUIDE_VOCAL, music: 1, pitch: 0, tempo: 1, norm: localStorage.getItem("kara.norm") !== "0", lyricsOn: localStorage.getItem("kara.lyrics") !== "0", lyricsPos: localStorage.getItem("kara.lyricsPos") || "below", assist: localStorage.getItem("kara.assist") === "1", assistStrength: +(localStorage.getItem("kara.assistStrength") || 0.8), noteStrip: localStorage.getItem("kara.noteStrip") !== "0" };
 
   let watchToken = 0;
   async function renderWatch(vid) {
@@ -849,6 +851,10 @@
 
     const panel = $("#panel");
     const engine = new KaraEngine();
+    // Start every song on the 30% guide: enough of the original singer to follow
+    // the tune without drowning you out. Turning it down (or up) applies to the
+    // song you're on; the next one starts from the guide again.
+    prefs.vocal = GUIDE_VOCAL;
     engine.vocal = prefs.vocal; engine.music = prefs.music; engine.pitch = prefs.pitch; engine.tempo = prefs.tempo; engine.normOn = prefs.norm;
     let player = null, playerOk = false, audioOnly = false, karaOn = false, syncTimer = null, uiTimer = null;
     let seeking = false, ended = false, shiftNoteTimer = null;
@@ -1054,10 +1060,11 @@
     }
 
     const isPlaying = () => audioOnly ? engine.playing : (playerOk && player.getPlayerState && player.getPlayerState() === 1);
-    // While the window is hidden the video may be suspended but the stems keep
-    // going, so the engine -- not the frozen video -- is what "now" means, and
-    // the party's lyric feed for guests' phones stays honest.
-    const curTime = () => (audioOnly || (document.hidden && karaOn && engine.playing))
+    // In karaoke mode the stems are the audio, so they are what "now" means --
+    // normally they track the video anyway, and when the video is suspended or
+    // never started, the clock, the seek bar and the party lyric feed follow the
+    // sound instead of freezing on a stopped video.
+    const curTime = () => (audioOnly || (karaOn && engine.buffers && engine.playing))
       ? engine.currentTime
       : (playerOk ? player.getCurrentTime() || 0 : 0);
 
