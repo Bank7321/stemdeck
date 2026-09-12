@@ -859,7 +859,7 @@
     prefs.vocal = GUIDE_VOCAL;
     engine.vocal = prefs.vocal; engine.music = prefs.music; engine.pitch = prefs.pitch; engine.tempo = prefs.tempo; engine.normOn = prefs.norm;
     let player = null, playerOk = false, audioOnly = false, karaOn = false, syncTimer = null, uiTimer = null;
-    let seeking = false, ended = false, shiftNoteTimer = null;
+    let seeking = false, ended = false, shiftNoteTimer = null, captionsHidden = false;
     // Auto-advance / queue-click arrives here wanting the next song to just play. A single
     // playVideo() in onReady is unreliable: some webviews (and YouTube's own embed) leave the
     // player sitting "cued" at 0:00 and drop that first call, so the song looks loaded but
@@ -1016,14 +1016,17 @@
         // original vocals on top of the separated stems -- two versions of the song at
         // once. The app supplies its own transport and karaoke controls, so the embed
         // is picture only; audio always comes from the stems.
-        playerVars: { rel: 0, modestbranding: 1, playsinline: 1, origin: location.origin, enablejsapi: 1, autoplay: wantAutoplay ? 1 : 0, mute: wantAutoplay ? 1 : 0, controls: 0, disablekb: 1 },
+        // cc_load_policy=0 keeps captions off declaratively, so we don't have to tear
+        // the captions module out of a running player (which was pausing it -- see
+        // hideYtCaptions).
+        playerVars: { rel: 0, modestbranding: 1, playsinline: 1, origin: location.origin, enablejsapi: 1, autoplay: wantAutoplay ? 1 : 0, mute: wantAutoplay ? 1 : 0, controls: 0, disablekb: 1, cc_load_policy: 0, iv_load_policy: 3 },
         events: {
           // Auto-advance calls playVideo() outside any click, which the webview's autoplay
           // policy blocks for audible media -- the next song would load and sit paused at
           // 0:00. Start it muted (always allowed); onDone() enables karaoke, which keeps the
           // YouTube video muted anyway and plays the real audio from the separated stems.
           onReady: () => { if (!alive()) return; playerOk = true; $("#transport").hidden = false; updateDur(); applyYtVolume();
-            hideYtCaptions(); setTimeout(hideYtCaptions, 1500); kickAutoplay(); },
+            kickAutoplay(); },
           onError: (e) => { if ([101, 150, 100, 2].includes(e.data)) goAudioOnly(); },
           onStateChange: (e) => onYTState(e.data),
         },
@@ -1079,10 +1082,18 @@
           // The stems started without waiting for the embed (see startPlayback), so
           // the video is behind. Move it to the audio rather than yanking the audio
           // back to 0 -- the singer is already partway into the song.
-          if (karaOn && engine.playing) { try { player.seekTo(engine.currentTime, true); } catch (_) {} }
+          // Only when they're actually apart: a seek re-buffers, and doing it for a
+          // fraction of a second just interrupts a video that had started fine.
+          if (karaOn && engine.playing) {
+            try { if (Math.abs(engine.currentTime - player.getCurrentTime()) > 0.5) player.seekTo(engine.currentTime, true); } catch (_) {}
+          }
         } else if ((s === YT.PlayerState.CUED || s === YT.PlayerState.UNSTARTED) && autoplayKicks < 10) kickAutoplay();
       }
-      if (s === YT.PlayerState.PLAYING) { hideYtCaptions(); setTimeout(hideYtCaptions, 800); }
+      // Once, on the first play -- not on every PLAYING. unloadModule() rips modules
+      // out of a running player, and doing that each time it started produced exactly
+      // the flapping the trace showed: play, stall, play, pause, over and over, which
+      // read as "the video sometimes plays and sometimes doesn't".
+      if (s === YT.PlayerState.PLAYING && !captionsHidden) { captionsHidden = true; hideYtCaptions(); }
       // A song with no stems yet is just the original playing while it's prepared, so
       // give it its sound back -- it only started muted to get past autoplay.
       if (s === YT.PlayerState.PLAYING && !karaOn && brief && brief.status !== "done") {
