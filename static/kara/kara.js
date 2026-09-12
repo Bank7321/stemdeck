@@ -838,12 +838,15 @@
     const kickAutoplay = () => { if (!pendingAutoplay || !playerOk) return; autoplayKicks++; try { player.mute(); player.playVideo(); } catch (_) {} };
     let lyrics = null, lyricsSearched = false, lyricIdx = -2, lyricTimer = null;
     window.__kara = { engine, mic, queue, get player() { return player; }, get karaOn() { return karaOn; }, get audioOnly() { return audioOnly; }, get theater() { return document.body.classList.contains("theater"); }, get score() { return score; }, get melody() { return melody; }, get lastPitch() { return lastPitch; } };
-    let offJobs = () => {}, onKey = null;
+    // Declared up here, not where they're built: pageCleanup below closes over them
+    // and can run while the awaits further down are still pending.
+    let offJobs = () => {}, onKey = null, onVisible = null;
     pageCleanup = () => {
       watchToken++; // invalidates this page's pending awaits
       offJobs(); clearInterval(syncTimer); clearInterval(uiTimer); clearTimeout(shiftNoteTimer); clearInterval(lyricTimer); clearTimeout(asrPollTimer);
       clearTimeout(melodyPollTimer); clearInterval(micClock); clearInterval(posClock); if (stripRaf) cancelAnimationFrame(stripRaf); mic.onPitch = null;
       if (onKey) document.removeEventListener("keydown", onKey);
+      if (onVisible) document.removeEventListener("visibilitychange", onVisible);
       document.removeEventListener("kara:queue", drawQueue);
       ["kara:playlists", "kara:library", "kara:queue"].forEach((ev) => document.removeEventListener(ev, onLibEvt));
       ["kara:party", "kara:queue"].forEach((ev) => document.removeEventListener(ev, onPartyEvt));
@@ -1007,13 +1010,30 @@
       if (s === YT.PlayerState.ENDED) onEnded();
       if (s === YT.PlayerState.PLAYING) ended = false;
       if (!karaOn || !engine.buffers) return;
+      // A pause that arrives while the window is hidden is the browser suspending
+      // the video, not the singer stopping the song -- keep the stems running.
+      if (document.hidden && s !== YT.PlayerState.PLAYING) return;
       if (s === YT.PlayerState.PLAYING) engine.play(player.getCurrentTime());
       else engine.pause();
       updatePP();
     }
 
     const isPlaying = () => audioOnly ? engine.playing : (playerOk && player.getPlayerState && player.getPlayerState() === 1);
-    const curTime = () => audioOnly ? engine.currentTime : (playerOk ? player.getCurrentTime() || 0 : 0);
+    // While the window is hidden the video may be suspended but the stems keep
+    // going, so the engine -- not the frozen video -- is what "now" means, and
+    // the party's lyric feed for guests' phones stays honest.
+    const curTime = () => (audioOnly || (document.hidden && karaOn && engine.playing))
+      ? engine.currentTime
+      : (playerOk ? player.getCurrentTime() || 0 : 0);
+
+    /** Coming back to the app: the video was suspended while we were away, so put
+        it back where the audio actually is instead of letting a paused video drag
+        the music down (or resume from a stale position). */
+    onVisible = () => {
+      if (document.hidden || !karaOn || audioOnly || !playerOk || !engine.buffers || !engine.playing) return;
+      try { player.seekTo(engine.currentTime, true); player.playVideo(); } catch (_) {}
+    };
+    document.addEventListener("visibilitychange", onVisible);
     const durTime = () => audioOnly ? engine.duration : (playerOk ? player.getDuration() || 0 : engine.duration);
     function updatePP() { $("#ppBtn").textContent = isPlaying() ? "❚❚" : "▶"; }
     function updateDur() { $("#tDur").textContent = fmtDur(durTime()); }
@@ -1038,6 +1058,11 @@
     }, 250);
     syncTimer = setInterval(() => {
       if (!karaOn || audioOnly || !playerOk || !engine.buffers) return;
+      // Switching to another app hides this window, and the browser suspends the
+      // YouTube video on its own -- which used to read as "not playing" here and
+      // pause the stems, killing the music the moment you looked at anything else.
+      // While hidden the engine is the clock; onVisible() puts the video back.
+      if (document.hidden) return;
       const playing = isPlaying();
       if (playing && !engine.playing) engine.play(player.getCurrentTime());
       else if (!playing && engine.playing) engine.pause();

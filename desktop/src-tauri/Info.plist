@@ -10,5 +10,11 @@
   <string>KARA Play ใช้ Bluetooth เพื่อเชื่อมต่อลำโพงและไมโครโฟนไร้สาย</string>
   <key>NSBluetoothPeripheralUsageDescription</key>
   <string>KARA Play ใช้ Bluetooth เพื่อเชื่อมต่อลำโพงและไมโครโฟนไร้สาย</string>
+  <!-- App Nap throttles timers and media in an app that isn't frontmost, which for
+       a karaoke player means the song dies the moment you switch to another app.
+       Media players opt out; the web layer also keeps the stems running while the
+       window is hidden (the visibilitychange handling in static/kara/kara.js). -->
+  <key>LSAppNapIsDisabled</key>
+  <true/>
 </dict>
 </plist>
