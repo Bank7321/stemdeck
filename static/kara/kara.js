@@ -982,7 +982,12 @@
         videoId: vid, width: "100%", height: "100%",
         // autoplay=1 when arriving from an auto-advance so the embed starts on load; the
         // webview only lets *muted* playback start without a user gesture, so mute below.
-        playerVars: { rel: 0, modestbranding: 1, playsinline: 1, origin: location.origin, enablejsapi: 1, autoplay: wantAutoplay ? 1 : 0 },
+        // controls/disablekb off: YouTube's own UI carries a volume slider (and 'm'
+        // unmutes from the keyboard). Reaching for either during karaoke un-mutes the
+        // original vocals on top of the separated stems -- two versions of the song at
+        // once. The app supplies its own transport and karaoke controls, so the embed
+        // is picture only; audio always comes from the stems.
+        playerVars: { rel: 0, modestbranding: 1, playsinline: 1, origin: location.origin, enablejsapi: 1, autoplay: wantAutoplay ? 1 : 0, controls: 0, disablekb: 1 },
         events: {
           // Auto-advance calls playVideo() outside any click, which the webview's autoplay
           // policy blocks for audible media -- the next song would load and sit paused at
@@ -1072,6 +1077,10 @@
     }, 250);
     syncTimer = setInterval(() => {
       if (!karaOn || audioOnly || !playerOk || !engine.buffers) return;
+      // Belt and braces with controls:0 -- while karaoke is on the video stays
+      // silent no matter what got it unmuted, so the original vocals can never
+      // play over the stems.
+      try { if (player.isMuted && !player.isMuted()) player.mute(); } catch (_) {}
       // Switching to another app hides this window, and the browser suspends the
       // YouTube video on its own -- which used to read as "not playing" here and
       // pause the stems, killing the music the moment you looked at anything else.
