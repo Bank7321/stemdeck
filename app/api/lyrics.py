@@ -371,9 +371,14 @@ def caption_anchors(lines: list[dict], caps: list[dict]) -> list[tuple[float, fl
     return keep
 
 
-def map_with_anchors(lines: list[dict], anchors: list[tuple[float, float]]) -> list[dict]:
-    """Piecewise-linear lrc_t -> video_t through the anchors (constant shift
-    before the first / after the last)."""
+def mapped_times(lines: list[dict], anchors: list[tuple[float, float]]) -> list[float]:
+    """Raw piecewise-linear lrc_t -> video_t through the anchors (constant shift
+    before the first / after the last).
+
+    Deliberately not clamped at 0: a map that runs negative is the clearest sign
+    the anchors are wrong, so anchor_map_ok() has to see it before
+    map_with_anchors() clamps the evidence away.
+    """
     import numpy as np
 
     xs = np.array([a[0] for a in anchors])
@@ -387,8 +392,51 @@ def map_with_anchors(lines: list[dict], anchors: list[tuple[float, float]]) -> l
             v = t + (ys[-1] - xs[-1])
         else:
             v = float(np.interp(t, xs, ys))
-        out.append({**ln, "t": round(max(0.0, float(v)), 2)})
+        out.append(float(v))
     return out
+
+
+def map_with_anchors(lines: list[dict], anchors: list[tuple[float, float]]) -> list[dict]:
+    """Piecewise-linear lrc_t -> video_t through the anchors (constant shift
+    before the first / after the last)."""
+    return [
+        {**ln, "t": round(max(0.0, v), 2)}
+        for ln, v in zip(lines, mapped_times(lines, anchors), strict=True)
+    ]
+
+
+# An anchor map is only as good as the evidence behind it. Three matched lines out
+# of 41 once produced a -45.7 s shift, and because map_with_anchors() clamps at 0
+# the first seven lines all landed on t=0 -- on screen together, the rest of the
+# song 45 s early. Play-testing reported it simply as "the lyrics don't match".
+# Across 38 aligned songs coverage separates cleanly: the two broken alignments
+# sat at 0.07 and 0.14, every good one at 0.37 or above.
+MIN_ANCHORS = 6
+MIN_COVERAGE = 0.25
+MAX_NEGATIVE = 1.0  # how far a mapped line may fall before 0 before we distrust the map
+ENVELOPE_MIN_CONFIDENCE = 0.55  # below this the envelope shift is a guess, and flagged as one
+
+
+def anchor_map_ok(lines: list[dict], anchors: list[tuple[float, float]]) -> tuple[bool, str]:
+    """Whether an anchor set is trustworthy enough to re-time the lyrics with.
+
+    Returns (ok, reason-when-not). Rejecting sends align_lines() on to the next
+    strategy -- a cruder map, but an honest one.
+    """
+    if len(anchors) < MIN_ANCHORS:
+        return False, f"anchors={len(anchors)}<{MIN_ANCHORS}"
+    eligible = sum(1 for ln in lines if len((ln.get("text") or "").strip()) >= 4)
+    cov = len(anchors) / max(1, eligible)
+    if cov < MIN_COVERAGE:
+        return False, f"coverage={cov:.2f}<{MIN_COVERAGE}"
+    before_zero = sum(
+        1
+        for ln, v in zip(lines, mapped_times(lines, anchors), strict=True)
+        if v < -MAX_NEGATIVE and (ln.get("text") or "").strip()
+    )
+    if before_zero:
+        return False, f"{before_zero} lines map before 0"
+    return True, ""
 
 
 def vocal_onsets(stems_dir: Path) -> list[float]:
@@ -548,9 +596,14 @@ def realign_with_asr(job_id: str, asr_doc: dict) -> None:
 def align_lines(lines: list[dict], job, asr_doc: dict | None = None) -> dict:
     """Full alignment: LRC times -> video times. Returns the new lines plus
     diagnostics. Strategy, best first:
-      1. caption anchors (piecewise) when YouTube has Thai captions
-      2. otherwise one global shift from the vocal/lyric envelope correlation
-    then 3. snap every line to the nearest vocal onset (+-1.5 s)."""
+      1. ASR anchors (piecewise) from Whisper on the isolated vocal
+      2. caption anchors (piecewise) when YouTube has Thai captions
+      3. otherwise one global shift from the vocal/lyric envelope correlation
+    then 4. snap every line to the nearest vocal onset (+-1.5 s).
+
+    An anchor map has to clear anchor_map_ok() to be used at all; a thin or
+    impossible one is recorded in info["rejected"] and we fall through to the
+    next strategy rather than shipping a confident-looking wrong map."""
     import numpy as np
 
     stems_dir = JOBS_DIR / job.id / "stems"
@@ -564,9 +617,12 @@ def align_lines(lines: list[dict], job, asr_doc: dict | None = None) -> dict:
     asr_doc = asr_doc or asr_mod.load(job.id)
     if asr_doc:
         anchors = asr_anchors(lines, asr_doc.get("segments") or [])
-        if len(anchors) >= 3:
+        ok, why = anchor_map_ok(lines, anchors)
+        if ok:
             mapped = map_with_anchors(lines, anchors)
             info.update(method="asr", anchors=len(anchors), shift=round(float(np.median([v - l for l, v in anchors])), 2))
+        elif anchors:
+            info["rejected"] = f"asr:{why}"
     # 2. YouTube captions (lead the voice by ~0.9 s, fixed by the onset snap below)
     if info["method"] == "none" and vid:
         try:
@@ -574,16 +630,19 @@ def align_lines(lines: list[dict], job, asr_doc: dict | None = None) -> dict:
             anchors = phrase_anchors(lines, caps)
         except Exception as e:
             logger.info("captions for alignment unavailable (%s): %s", vid, e)
-        if len(anchors) >= 3:
+        ok, why = anchor_map_ok(lines, anchors)
+        if ok:
             mapped = map_with_anchors(lines, anchors)
             info.update(method="captions", anchors=len(anchors), shift=round(float(np.median([v - l for l, v in anchors])), 2))
-    if info["method"] != "none":
-        pass
-    else:
+        elif anchors:
+            info["rejected"] = f"{info.get('rejected', '')} captions:{why}".strip()
+    if info["method"] == "none":
         off, conf = estimate_offset(stems_dir, lines)
         if off is not None:
             mapped = [{**ln, "t": round(max(0.0, ln["t"] + off), 2)} for ln in lines]
             info.update(method="envelope", shift=off, confidence=conf)
+            if conf is not None and conf < ENVELOPE_MIN_CONFIDENCE:
+                info["low_confidence"] = True
     tol = 0.6 if info["method"] == "asr" else 1.5
     snapped_lines, n_snap = snap_to_onsets(mapped, vocal_onsets(stems_dir), tol=tol)
     info["snapped"] = n_snap
