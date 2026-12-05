@@ -38,7 +38,18 @@
   </main>
 
   <div id="toast" class="toast" hidden></div>
+  <!-- Lyrics for a song already in the queue, so a guest can read the words
+       while they wait their turn. This is a read-ahead sheet you open and
+       close, not a second synced display: the scrolling lyrics still belong to
+       the host's screen that everyone is facing. -->
+  <dialog id="lyrDlg" class="sheet">
+    <header>
+      <div><div class="st-title" id="lyrTitle"></div><div class="st-sub" id="lyrSub"></div></div>
+      <button class="x" id="lyrClose" aria-label="ปิด">✕</button>
+    </header>
+    <div class="sheet-body" id="lyrBody"></div>
+  </dialog>
   <dialog id="nameDlg"><form method="dialog"><h3>ชื่อของคุณ</h3><p class="hint">จะแสดงข้างเพลงที่คุณต่อคิว</p><input id="nameInput" maxlength="40" placeholder="เช่น แบงค์" autofocus /><menu><button value="ok">ตกลง</button></menu></form></dialog>
-  <script src="/remote/remote.js" defer></script>
+  <script type="module" src="/remote/remote.js"></script>
 </body>
 </html>

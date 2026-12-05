@@ -1,4 +1,6 @@
 /* KARA Play — guest remote (phones on the same Wi-Fi). Search songs, add to the party queue, see who's next. */
+import { webSearchUrl } from "./title.js";
+
 (() => {
   "use strict";
   const $ = (s, r = document) => r.querySelector(s);
@@ -49,9 +51,11 @@
         <div class="n">${i + 1}</div>
         <img src="${esc(it.thumbnail || `https://i.ytimg.com/vi/${it.video_id}/default.jpg`)}" alt="" />
         <div><div class="t">${esc(it.title)}</div><div class="by">${esc(it.by || "")} · ${fmtDur(it.duration)} ${jobStatus(it.video_id)}</div></div>
+        <button class="lyr" data-vid="${esc(it.video_id)}" data-title="${esc(it.title)}" title="เนื้อเพลง" aria-label="เนื้อเพลง">📖</button>
         ${it.by === name ? `<button class="rm" data-id="${it.id}" title="เอาออก">✕</button>` : "<span></span>"}
       </div>`).join("");
     q.querySelectorAll(".rm").forEach((b) => b.onclick = async () => { try { state = await api.post("/api/kara/party/remove", { id: b.dataset.id, by: name }); drawState(); toast("เอาออกจากคิวแล้ว"); } catch (e) { toast(e.message, true); } });
+    q.querySelectorAll(".lyr").forEach((b) => b.onclick = () => openLyrics(b.dataset.vid, b.dataset.title));
     drawResultsState();
   }
   function jobStatus(vid) {
@@ -73,6 +77,37 @@
     setTimeout(refreshJobs, 6000);
   }
   poll(); refreshJobs();
+
+  // ---- lyrics, to read ahead of your turn
+  // Guests were leaving for Google and retyping the song title to find the
+  // words. The app has already pulled lyrics for every song it prepared, so
+  // show those; the web search stays as the fallback for the songs it could not
+  // find. Nothing here follows playback -- see the note below.
+  const lyrDlg = $("#lyrDlg");
+  $("#lyrClose").onclick = () => lyrDlg.close();
+  lyrDlg.addEventListener("click", (e) => { if (e.target === lyrDlg) lyrDlg.close(); });  // tap the backdrop
+
+  async function openLyrics(vid, title) {
+    $("#lyrTitle").textContent = title;
+    $("#lyrSub").textContent = "";
+    $("#lyrBody").innerHTML = `<p class="hint">กำลังเปิดเนื้อเพลง…</p>`;
+    lyrDlg.showModal();
+    const job = jobs[vid];
+    let doc = null;
+    if (job && job.job_id) {
+      try { doc = (await api.get(`/api/kara/lyrics/${job.job_id}`)).lyrics; } catch (_) {}
+    }
+    // source "asr" is Whisper's transcript of the singing, not the song's words.
+    // In Thai it comes out visibly wrong, so it is not worth showing as lyrics.
+    if (doc && (doc.plain || "").trim() && doc.source !== "asr") {
+      $("#lyrSub").textContent = [doc.artist, doc.track].filter(Boolean).join(" · ");
+      $("#lyrBody").innerHTML = `<div class="ly">${esc(doc.plain.trim())}</div>`;
+      return;
+    }
+    const why = job && job.status === "done" ? "แอปหาเนื้อเพลงของเพลงนี้ไม่เจอ" : "เพลงนี้ยังเตรียมไม่เสร็จ";
+    $("#lyrBody").innerHTML = `<p class="hint">${why} — ลองค้นจากเว็บดูได้</p>
+        <a class="out" href="${esc(webSearchUrl(title))}" target="_blank" rel="noopener noreferrer">🔎 ค้นเนื้อเพลงบนเว็บ</a>`;
+  }
 
   // Guests used to follow the host's playback position to scroll lyrics here.
   // That is gone on purpose: the phone is for picking the next song, the lyrics
