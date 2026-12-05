@@ -1027,7 +1027,25 @@
     }
     $("#partyClose").onclick = () => { partyOpen = false; drawPartyCol(); };
     window.__kara.toggleParty = () => { partyOpen = !partyOpen; drawPartyCol(); if (partyOpen) $("#partyBlock").scrollIntoView({ behavior: "smooth", block: "start" }); };
-    const onPartyEvt = () => drawPartyCol();
+    // A guest tapped "เพลงถัดไป" on their phone. Playback stays ours: the phone
+    // only raised party.skip_seq over the network, and this is the one place the
+    // player actually moves. null means "not seeded yet" -- seeding from the
+    // first state we see, rather than from 0, is what stops an old request from
+    // firing the moment this page opens or the host comes back from the library.
+    // One skip however far the counter jumped: two guests tapping together is
+    // one song skipped, not two.
+    let lastSkipSeq = party.state ? Number(party.state.skip_seq) || 0 : null;
+    const onPartyEvt = () => {
+      drawPartyCol();
+      const seq = (party.state && Number(party.state.skip_seq)) || 0;
+      if (lastSkipSeq === null) { lastSkipSeq = seq; return; }
+      if (seq === lastSkipSeq) return;
+      lastSkipSeq = seq;
+      if (!party.on) return;
+      const who = (party.state && party.state.skip_by) || "";
+      toast(who ? `⏭ ${esc(who)} กดเพลงถัดไป` : "⏭ เพลงถัดไป");
+      playNext(false);
+    };
     ["kara:party", "kara:queue"].forEach((ev) => document.addEventListener(ev, onPartyEvt));
 
     /* ---- queue box ---- */

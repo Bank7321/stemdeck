@@ -49,6 +49,8 @@
     </header>
     <div class="sheet-body" id="lyrBody"></div>
   </dialog>
+  <!-- Cutting a song short is somebody else's turn ending, so it asks first. -->
+  <dialog id="skipDlg"><form method="dialog"><h3>เล่นเพลงถัดไปเลยไหม</h3><p class="hint">เพลงที่กำลังร้องอยู่จะถูกตัดจบ แล้วเล่นเพลงถัดไปในคิวแทน</p><menu><button class="ghost" value="cancel">ยกเลิก</button><button value="ok">⏭ เล่นเลย</button></menu></form></dialog>
   <dialog id="nameDlg"><form method="dialog"><h3>ชื่อของคุณ</h3><p class="hint">จะแสดงข้างเพลงที่คุณต่อคิว</p><input id="nameInput" maxlength="40" placeholder="เช่น แบงค์" autofocus /><menu><button value="ok">ตกลง</button></menu></form></dialog>
   <script type="module" src="/remote/remote.js"></script>
 </body>

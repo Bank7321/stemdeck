@@ -32,7 +32,7 @@ logger = logging.getLogger("stemdeck.kara.party")
 
 _path = DATA_DIR / "party.json"
 _lock = threading.Lock()
-_state: dict = {"on": False, "version": 0, "now": None, "queue": [], "host_name": "เจ้าบ้าน", "started_at": None}
+_state: dict = {"on": False, "version": 0, "now": None, "queue": [], "host_name": "เจ้าบ้าน", "started_at": None, "skip_seq": 0, "skip_by": None}
 
 
 def _load() -> None:
@@ -116,6 +116,11 @@ def _public(request: Request | None = None) -> dict:
         "lan_urls": [{**c, "url": f"{c['url']}/remote/"} for c in cands],
         "network_allowed": get_allow_network(),
         "guests": sorted({q.get("by") for q in _state["queue"] if q.get("by")}),
+        # A counter, not a command: /skip raises it and the host's player reacts.
+        # The host seeds from whatever it reads here, so a guest who tapped while
+        # the host was elsewhere does not get a skip the moment it comes back.
+        "skip_seq": int(_state.get("skip_seq") or 0),
+        "skip_by": _state.get("skip_by"),
     }
 
 
@@ -300,6 +305,34 @@ async def get_pos() -> dict:
     age = time.time() - _pos["at"] if _pos["at"] else 999
     t = _pos["t"] + (age if _pos["playing"] and age < 10 else 0)
     return {"t": round(t, 2), "playing": bool(_pos["playing"]) and age < 10, "video_id": _pos["video_id"], "now": _state["now"]}
+
+
+class SkipBody(BaseModel):
+    by: str = ""
+
+
+@router.post("/skip")
+async def skip(body: SkipBody, request: Request) -> dict:
+    """A guest asks for the next song.
+
+    The only playback-adjacent thing a phone may do, and it still does not drive
+    the player: it raises a counter that the host is already long-polling for,
+    and the host's own player is what moves. Any guest may ask -- the party is
+    one room, everyone can see the screen, and the alternative is walking to the
+    Mac mid-song. Refused when there is nothing to move on to, so the phone can
+    say so instead of reporting a skip that never happens.
+    """
+    with _lock:
+        if not _state["on"]:
+            raise HTTPException(status_code=409, detail="ปาร์ตี้ยังไม่เปิด")
+        if not _state["queue"]:
+            raise HTTPException(status_code=409, detail="ไม่มีเพลงถัดไปในคิว")
+        who = (body.by or "").strip()[:40] or None
+        _state["skip_seq"] = int(_state.get("skip_seq") or 0) + 1
+        _state["skip_by"] = who
+        _bump()
+    logger.info("skip to next requested by %s", who or "?")
+    return _public(request)
 
 
 @router.post("/shift")

@@ -56,6 +56,13 @@ dialog button { border:0; background:var(--accent); color:#fff; border-radius:20
 .nextup .lbl { color:#ffc98f; }
 .nextup .title { font-size:15px; font-weight:600; opacity:.95; }
 .nextup.none { color:var(--muted); font-size:13px; }
+/* Full width and under the song it replaces, so it is obvious WHICH song the
+   tap starts -- and far from the row buttons, so it is not a stray thumb. */
+.nextup .skip { display:block; width:100%; margin-top:10px; padding:11px; border:1px solid rgba(255,255,255,.25); border-radius:22px; background:rgba(255,255,255,.08); color:var(--fg); font-weight:700; }
+dialog menu .ghost { background:none; border:1px solid var(--line); color:var(--muted); }
+dialog h3 { margin:0 0 4px; font-size:17px; }
+dialog menu { gap:8px; margin-top:14px; }
+
 /* Lyrics sheet. Nearly full height and scrolling inside, because the point is to
    read a whole song without the page behind it moving. `display` is set only on
    [open] -- putting it on the base rule would override the UA's display:none and

@@ -38,12 +38,17 @@ import { webSearchUrl } from "./title.js";
     // The song now playing left the queue, so the head of the queue is what's next.
     const nx = s.on && s.queue && s.queue[0];
     const by = (x) => (x && x.by ? `ขอโดย ${esc(x.by)}` : "");
+    // Offered only while something is actually playing and there is something to
+    // move on to -- otherwise the tap would reach the host and do nothing.
+    const canSkip = s.on && s.now && nx;
     const upNext = nx
-      ? `<div class="nextup"><div class="lbl">⏭ เพลงถัดไป</div><div class="title">${esc(nx.title)}</div><div class="by">${by(nx)}</div></div>`
+      ? `<div class="nextup"><div class="lbl">⏭ เพลงถัดไป</div><div class="title">${esc(nx.title)}</div><div class="by">${by(nx)}</div>${canSkip ? `<button class="skip" id="skipBtn">⏭ เล่นเพลงถัดไปเลย</button>` : ""}</div>`
       : `<div class="nextup none">ยังไม่มีเพลงถัดไป — ต่อคิวได้เลย</div>`;
     if (!s.on) { now.className = "now off"; now.innerHTML = `<div class="lbl">ปาร์ตี้ยังไม่เปิด</div><div class="title">ขอให้เจ้าบ้านกดเปิดโหมดปาร์ตี้ในแอปก่อน</div>`; }
     else if (s.now) { now.className = "now"; now.innerHTML = `<div class="lbl">🎤 กำลังร้อง</div><div class="title">${esc(s.now.title)}</div><div class="by">${by(s.now)}</div>${upNext}`; }
     else { now.className = "now"; now.innerHTML = `<div class="lbl">🎉 ปาร์ตี้เปิดแล้ว</div><div class="title">ยังไม่มีเพลงเล่น — ต่อคิวได้เลย</div>${nx ? upNext : ""}`; }
+    const skipBtn = $("#skipBtn");
+    if (skipBtn) skipBtn.onclick = askSkip;
     $("#qCount").textContent = s.queue.length;
     const q = $("#queue");
     if (!s.queue.length) { q.innerHTML = `<p class="hint">คิวว่าง — ไปแท็บ “หาเพลง” แล้วต่อคิวเพลงแรกเลย</p>`; }
@@ -77,6 +82,23 @@ import { webSearchUrl } from "./title.js";
     setTimeout(refreshJobs, 6000);
   }
   poll(); refreshJobs();
+
+  // ---- "play the next song"
+  // The phone does not drive the player: this raises a request that the host's
+  // own player picks up (party.skip_seq). Anyone in the room may ask -- the
+  // alternative is walking over to the Mac in the middle of a song -- so the
+  // confirm is what stands between a pocket tap and cutting someone's turn.
+  const skipDlg = $("#skipDlg");
+  function askSkip() { skipDlg.returnValue = ""; skipDlg.showModal(); }
+  skipDlg.addEventListener("close", async () => {
+    if (skipDlg.returnValue !== "ok") return;
+    try {
+      state = await api.post("/api/kara/party/skip", { by: name });
+      drawState();
+      toast("⏭ บอกเครื่องเจ้าบ้านแล้ว");
+      if (navigator.vibrate) navigator.vibrate(30);
+    } catch (e) { toast(e.message, true); }
+  });
 
   // ---- lyrics, to read ahead of your turn
   // Guests were leaving for Google and retyping the song title to find the
